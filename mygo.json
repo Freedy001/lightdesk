@@ -1,0 +1,7 @@
+{
+  "name": "A7C Browser",
+  "identifier": "local.a7c-browser",
+  "version": "0.1.0",
+  "icon": "build/appicon.png",
+  "out": "build/bin"
+}
