@@ -117,6 +117,7 @@ func (a *browser) openPreview(i, pos int) {
 func (a *browser) stepPreview(delta int) {
 	pos := a.previewAt + delta
 	if a.previewAt >= 0 && pos >= 0 && pos < len(a.filtered) {
+		a.previewDir = delta
 		a.openPreview(a.filtered[pos], pos)
 	}
 }

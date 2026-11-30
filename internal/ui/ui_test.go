@@ -393,14 +393,14 @@ func TestCopyStatusFitsOneRowAtMinimumWindowWidth(t *testing.T) {
 	tt.Frame()
 
 	for _, tc := range []struct {
-		width, height       int
-		target, date, count string
+		width, height int
+		count         string
 	}{
-		{860, 580, "目标…", "按日期", "9/234 张"},
-		{1400, 920, "复制目标…", "按拍摄日期创建子文件夹", "复制 · 9 / 234 张"},
+		{860, 580, "9/234 张"},
+		{1400, 920, "复制 · 9 / 234 张"},
 	} {
 		tt.SetSize(tc.width, tc.height)
-		labels := []string{tc.target, a.destination, tc.date, tc.count, "16.0 MB/s", "剩余约 6 秒", "取消复制"}
+		labels := []string{a.destination, tc.count, "16.0 MB/s", "剩余约 6 秒", "取消复制"}
 		var centerY, right float32
 		for i, label := range labels {
 			rect, ok := tt.Find(label)
@@ -415,5 +415,86 @@ func TestCopyStatusFitsOneRowAtMinimumWindowWidth(t *testing.T) {
 				t.Fatalf("%d DIP: %q was outside the footer row: %+v", tc.width, label, rect)
 			}
 		}
+		// Last footer item ("取消复制") should align flush near the right edge of the window.
+		if float32(tc.width)-right > 40 {
+			t.Fatalf("%d DIP: footer was not aligned flush right (right=%.1f)", tc.width, right)
+		}
+	}
+}
+
+func TestHeaderFolderSwitchAndRightAlignedStatus(t *testing.T) {
+	a := newBrowser(context.Background(), nil)
+	a.status = "扫描完成 · 403 张照片 · 复用 403 张缓存"
+	tt := ui.NewTester(a.view, 1280, 820)
+
+	// No redundant left copy-destination button in the footer.
+	if _, ok := tt.Find("复制目标…"); ok {
+		t.Fatal("redundant footer copy-destination button should be removed")
+	}
+
+	// "创建文件夹" switch sits directly to the left of "复制所选" in the top-right header.
+	sw, ok := tt.AccessByRole(ui.RoleSwitch, "创建文件夹")
+	if !ok {
+		t.Fatal("missing macOS switch labeled 创建文件夹")
+	}
+	copyRect, ok := tt.Find("复制所选")
+	if !ok {
+		t.Fatal("missing 复制所选 button")
+	}
+	if sw.Bounds.X+sw.Bounds.W > copyRect.X || sw.Bounds.Y > 80 {
+		t.Fatalf("switch %+v should sit to the left of 复制所选 %+v in header", sw.Bounds, copyRect)
+	}
+
+	// Clicking the switch toggles a.byDate.
+	before := a.byDate
+	tt.ClickAt(sw.Bounds.X+sw.Bounds.W/2, sw.Bounds.Y+sw.Bounds.H/2)
+	if a.byDate == before {
+		t.Fatal("clicking 创建文件夹 switch did not toggle a.byDate")
+	}
+
+	// Footer status text sits flush to the right edge.
+	statusRect, ok := tt.Find(a.status)
+	if !ok {
+		t.Fatalf("missing footer status text %q", a.status)
+	}
+	if rightGap := float32(1280) - (statusRect.X + statusRect.W); rightGap > 40 {
+		t.Fatalf("footer status text not flush right: gap=%.1f, rect=%+v", rightGap, statusRect)
+	}
+}
+
+func TestThemeModeToggleAndShortcut(t *testing.T) {
+	a := newBrowser(context.Background(), nil)
+	tt := ui.NewTester(a.view, 1100, 720)
+
+	// Starts following system appearance.
+	if a.theme != themeSystem || a.effectiveDark(false) || !a.effectiveDark(true) {
+		t.Fatalf("unexpected initial theme mode: %v", a.theme)
+	}
+
+	if err := tt.Click("夜间模式"); err != nil {
+		t.Fatal(err)
+	}
+	if a.theme != themeDark || !a.effectiveDark(false) {
+		t.Fatalf("clicking dark toggle did not activate dark mode: %v", a.theme)
+	}
+	if info, ok := tt.AccessByRole(ui.RoleButton, "夜间模式"); !ok || !info.Checked {
+		t.Fatalf("dark toggle button was not marked pressed: %+v, ok=%v", info, ok)
+	}
+
+	if err := tt.Click("浅色模式"); err != nil {
+		t.Fatal(err)
+	}
+	if a.theme != themeLight || a.effectiveDark(true) {
+		t.Fatalf("clicking light toggle did not activate light mode: %v", a.theme)
+	}
+
+	// Cmd+Shift+D toggles between Light and Dark mode.
+	tt.Key(ui.Super|ui.Shift, ui.KeyD)
+	if a.theme != themeDark {
+		t.Fatalf("shortcut did not toggle to dark mode: %v", a.theme)
+	}
+	tt.Key(ui.Super|ui.Shift, ui.KeyD)
+	if a.theme != themeLight {
+		t.Fatalf("shortcut did not toggle back to light mode: %v", a.theme)
 	}
 }

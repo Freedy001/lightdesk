@@ -80,11 +80,13 @@ type browser struct {
 	previewOpen   bool
 	previewPhoto  int
 	previewAt     int
+	previewDir    int
 	previewImage  *ui.Bitmap
 	previewFailed bool
 	previewCancel context.CancelFunc
 	previewSlot   chan struct{}
 
+	theme      themeMode
 	thumbnails thumbnailCache
 }
 
@@ -203,9 +205,9 @@ func (a *browser) appendScanPhotos(photos []server.Photo) {
 		a.previewAt = slices.Index(out, a.previewPhoto)
 	}
 	if a.gallery.scroll.Y > 0 && len(old) > 0 {
-		grid := a.gridLayout(a.gallery.width)
+		grid := a.gridLayout(a.gallery.width, a.galleryTopInset())
 		stride := grid.h + galleryGap
-		first := int(a.gallery.scroll.Y/stride) * grid.cols
+		first := max(0, int((a.gallery.scroll.Y-grid.top)/stride)) * grid.cols
 		if first < len(old) {
 			pos := slices.Index(out, old[first])
 			a.gallery.scroll.Y += float32(pos/grid.cols-first/grid.cols) * stride

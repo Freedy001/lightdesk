@@ -8,7 +8,10 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-const galleryGap = 12
+const (
+	galleryGap     = 14
+	gallerySidePad = 20
+)
 
 type galleryState struct {
 	scroll, dates ui.ScrollState
@@ -19,6 +22,7 @@ type galleryState struct {
 type galleryLayout struct {
 	cols    int
 	w, h    float32
+	top     float32
 	content float32
 }
 
@@ -38,25 +42,34 @@ func (a *browser) galleryCount() int {
 	return len(a.filtered)
 }
 
-func (a *browser) gridLayout(width float32) galleryLayout {
-	width = max(width, 1)
-	cols := max(1, int((float64(width)+galleryGap)/(a.tileWidth+galleryGap)))
-	w := (width - galleryGap*float32(cols-1)) / float32(cols)
-	h := float32(a.tileWidth*0.67 + 53)
+func (a *browser) gridLayout(width, topInset float32) galleryLayout {
+	avail := max(width-gallerySidePad*2, 1)
+	cols := max(1, int((float64(avail)+galleryGap)/(a.tileWidth+galleryGap)))
+	w := (avail - galleryGap*float32(cols-1)) / float32(cols)
+	h := float32(a.tileWidth*0.67 + 56)
 	rows := (a.galleryCount() + cols - 1) / cols
-	return galleryLayout{cols: cols, w: w, h: h, content: float32(rows) * (h + galleryGap)}
+	content := float32(0)
+	if rows > 0 {
+		content = topInset + float32(rows)*(h+galleryGap) - galleryGap + galleryBottomInset
+	}
+	return galleryLayout{cols: cols, w: w, h: h, top: topInset, content: content}
 }
 
 func (l galleryLayout) rect(i int) ui.Rect {
-	return ui.Rect{X: float32(i%l.cols) * (l.w + galleryGap),
-		Y: float32(i/l.cols) * (l.h + galleryGap), W: l.w, H: l.h}
+	return ui.Rect{
+		X: gallerySidePad + float32(i%l.cols)*(l.w+galleryGap),
+		Y: l.top + float32(i/l.cols)*(l.h+galleryGap),
+		W: l.w,
+		H: l.h,
+	}
 }
 
 func (l galleryLayout) itemAt(x, y float32, count int) int {
-	if x < 0 || y < 0 {
+	rx, ry := x-gallerySidePad, y-l.top
+	if rx < 0 || ry < 0 {
 		return -1
 	}
-	col, row := int(x/(l.w+galleryGap)), int(y/(l.h+galleryGap))
+	col, row := int(rx/(l.w+galleryGap)), int(ry/(l.h+galleryGap))
 	i := row*l.cols + col
 	if col < l.cols && i < count && l.rect(i).Contains(x, y) {
 		return i
@@ -64,37 +77,40 @@ func (l galleryLayout) itemAt(x, y float32, count int) int {
 	return -1
 }
 
-func (a *browser) galleryView(c *ui.Context) {
+func (a *browser) galleryView(c *ui.Context, t *ui.Theme, p palette, topInset float32) {
 	g := &a.gallery
 	w, h := g.width, g.height
 	if w == 0 {
-		w, h = c.Size()
+		winW, winH := c.Size()
+		w, h = max(winW-sidebarWidth-1, 1), winH
 	}
-	layout := a.gridLayout(w)
+	layout := a.gridLayout(w, topInset)
 	a.scrollMarquee(c, layout)
 	y := min(g.scroll.Y, max(0, layout.content-h))
 	count := a.galleryCount()
-	start := min(count, max(0, int(y/(layout.h+galleryGap)))*layout.cols)
-	end := min(count, (int((y+h)/(layout.h+galleryGap))+1)*layout.cols)
+	stride := layout.h + galleryGap
+	start := min(count, max(0, int((y-topInset)/stride))*layout.cols)
+	end := min(count, max(0, int((y+h-topInset)/stride)+1)*layout.cols)
 	ready := min(len(a.filtered), end)
-	t := c.Theme()
-	view := ui.Scroll(c.Key("gallery")).FillWidth().Grow(1).MinHeight(0).
+
+	view := ui.Scroll(c.Key("gallery")).Absolute().Fill().
+		ScrollbarInsets(topInset, 2, galleryBottomInset, 0).
 		TrackScroll(&g.scroll).Focusable().FocusRingOffset(-2).
 		Role(ui.RoleList).Label("照片网格").Multiselectable(true)
 	view.HandleInput(func(ev ui.InputEvent) bool { return a.galleryPointer(layout, ev) })
-	view.DrawOver(func(p *ui.Painter, r ui.Rect) {
+	view.DrawOver(func(painter *ui.Painter, r ui.Rect) {
 		if g.width != r.W || g.height != r.H || g.scroll.Y != y {
 			g.width, g.height = r.W, r.H
 			c.Invalidate()
 		}
 		if d := g.drag; d != nil && d.moved {
 			b := d.box(g.scroll.Y)
-			x, y := max(b.X, 0), max(b.Y-g.scroll.Y, 0)
-			w, h := min(b.X+b.W, r.W)-x, min(b.Y+b.H-g.scroll.Y, r.H)-y
-			if w > 0 && h > 0 {
-				rect := ui.Rect{X: r.X + x, Y: r.Y + y, W: w, H: h}
-				p.Fill(rect, t.Accent.Alpha(0.20), 2)
-				p.Stroke(rect, t.Accent, 2, 1)
+			x0, y0 := max(b.X, 0), max(b.Y-g.scroll.Y, 0)
+			bw, bh := min(b.X+b.W, r.W)-x0, min(b.Y+b.H-g.scroll.Y, r.H)-y0
+			if bw > 0 && bh > 0 {
+				rect := ui.Rect{X: r.X + x0, Y: r.Y + y0, W: bw, H: bh}
+				painter.Fill(rect, t.Accent.Alpha(0.18), 8)
+				painter.Stroke(rect, t.Accent.Alpha(0.85), 8, 1.5)
 			}
 		}
 	})
@@ -102,10 +118,10 @@ func (a *browser) galleryView(c *ui.Context) {
 	view.Children(func() {
 		ui.Box(c).FillWidth().Height(layout.content).Shrink(0).Children(func() {
 			for pos := start; pos < ready; pos++ {
-				a.photoCard(c, pos, layout.rect(pos), view.Focused())
+				a.photoCard(c, t, p, pos, layout.rect(pos), view.Focused())
 			}
 			for pos := max(start, ready); pos < end; pos++ {
-				placeholderCard(c.Key(pos), layout.rect(pos))
+				placeholderCard(c.Key(pos), p, layout.rect(pos))
 			}
 		})
 	})
@@ -114,60 +130,161 @@ func (a *browser) galleryView(c *ui.Context) {
 	}
 }
 
-func placeholderCard(c *ui.Context, bounds ui.Rect) {
-	t := c.Theme()
-	ui.Column(c).Absolute().Left(bounds.X).Top(bounds.Y).Size(bounds.W, bounds.H).
-		Padding(7).Gap(6).Radius(10).Background(t.Surface).Border(1, t.Border).
-		AccessHidden(true).Children(func() {
-		ui.Box(c).FillWidth().Grow(1).Radius(6).Background(t.Background)
-		ui.Box(c).WidthPercent(52).Height(10).Radius(3).Background(t.Border)
-		ui.Box(c).WidthPercent(37).Height(8).Radius(3).Background(t.Border)
+func absFloat32(v float32) float32 {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
+func shimmerGradient(base, hi ui.Color, phase float32) ui.LinearGradient {
+	center := -0.35 + phase*1.70
+	left := max(float32(0), min(float32(1), center-0.28))
+	mid := max(float32(0), min(float32(1), center))
+	right := max(float32(0), min(float32(1), center+0.28))
+	return ui.LinearGradient{
+		Angle: 115,
+		Oklab: true,
+		Stops: []ui.GradientStop{
+			{Color: base, At: 0},
+			{Color: base, At: left},
+			{Color: hi, At: mid},
+			{Color: base, At: right},
+			{Color: base, At: 1},
+		},
+	}
+}
+
+func placeholderCard(c *ui.Context, p palette, bounds ui.Rect) {
+	card := ui.Column(c).Absolute().Left(bounds.X).Top(bounds.Y).Size(bounds.W, bounds.H).
+		Padding(7).Gap(7).Radius(14).Background(p.cardBg).Border(1, p.cardBorder).
+		Shadow(0, 2, 10, 0, p.cardShadow).
+		AccessHidden(true)
+	phase := card.Loop("shimmer", 1350*time.Millisecond, ui.Linear)
+	grad := shimmerGradient(p.shimmerBase, p.shimmerHi, phase)
+	card.Children(func() {
+		ui.Box(c).FillWidth().Grow(1).Radius(9).LinearGradient(grad)
+		ui.Box(c).WidthPercent(56).Height(10).Radius(5).LinearGradient(grad)
+		ui.Box(c).WidthPercent(38).Height(8).Radius(4).Background(p.shimmerBase)
 	})
 }
 
-func (a *browser) photoCard(c *ui.Context, pos int, bounds ui.Rect, focused bool) {
+func (a *browser) photoCard(c *ui.Context, t *ui.Theme, p palette, pos int, bounds ui.Rect, focused bool) {
 	i := a.filtered[pos]
 	photo := a.photos[i]
-	t := c.Theme()
-	background, border := t.Surface, t.Border
-	if a.isSelected(i) {
-		background, border = t.Accent.Alpha(0.15), t.Accent
-	} else if focused && pos == a.cursor {
-		border = t.Accent
-	}
+	selected := a.isSelected(i)
+
 	card := ui.Column(c.Key(photo.ID)).Absolute().Left(bounds.X).Top(bounds.Y).
-		Size(bounds.W, bounds.H).Padding(7).Gap(4).Radius(10).Clip().
-		Background(background).Border(1, border).
+		Size(bounds.W, bounds.H).Padding(7).Gap(6).Radius(14).Clip().
+		Cursor(ui.CursorPointer).
 		Role(ui.RoleListItem).Label(photo.Name).PositionInSet(pos+1, len(a.filtered)).
-		AccessSelected(a.isSelected(i)).Tooltip(photo.Path + "\n" + photo.DateSource).
+		AccessSelected(selected).Tooltip(photo.Path + "\n" + photo.DateSource).
 		OnClick(func() { a.selectPhoto(pos, 0) })
+
+	hovered := card.Hovered() && a.gallery.drag == nil
+	bg, border := p.cardBg, p.cardBorder
+	borderW := float32(1)
+	if selected {
+		bg, border = p.cardSelected, t.Accent
+		borderW = 1.5
+		card.Shadow(0, 6, 20, 0, t.Accent.Alpha(0.24))
+	} else if focused && pos == a.cursor {
+		bg, border = p.cardHoverBg, t.Accent.Alpha(0.85)
+		borderW = 1.5
+		card.Shadow(0, 6, 18, 0, p.cardHoverShd)
+	} else if hovered {
+		bg, border = p.cardHoverBg, p.cardHoverBdr
+		card.Shadow(0, 10, 24, 0, p.cardHoverShd)
+	} else {
+		card.Shadow(0, 2, 10, 0, p.cardShadow)
+	}
+	card.Background(bg).Border(borderW, border).
+		InsetShadow(0, 1, 0, 0, p.cardInsetHi).
+		Transition(colorEase)
+
+	// Silky GPU-only spring lift on hover (suppressed while dragging marquee)
+	pose := ui.Pose{}
+	if hovered {
+		pose = ui.Pose{Y: -3, Scale: 1.012}
+	}
+	card.AnimatePose(pose, ui.Snappy)
+
 	card.Children(func() {
-		ui.Box(c).FillWidth().Grow(1).MinHeight(0).Center().Clip().Radius(6).
-			Background(ui.Hex("#17191d")).Children(func() {
-			item, ready := a.thumbnails.items[photo.ID]
+		// Photo thumbnail frame
+		item, ready := a.thumbnails.items[photo.ID]
+		thumbBox := ui.Box(c).FillWidth().Grow(1).MinHeight(0).Center().Clip().Radius(9)
+		switch {
+		case item.bitmap != nil:
+			thumbBox.Background(p.thumbBg)
+		case ready:
+			thumbBox.Background(p.shimmerBase)
+		default:
+			phase := thumbBox.Loop("thumb-shimmer", 1350*time.Millisecond, ui.Linear)
+			thumbBox.LinearGradient(shimmerGradient(p.shimmerBase, p.shimmerHi, phase))
+		}
+		thumbBox.Children(func() {
 			if item.bitmap != nil {
-				ui.Image(c, item.bitmap).Fill().Fit(ui.Contain)
+				img := ui.Image(c, item.bitmap).Fill().Fit(ui.Contain)
+				shown := ui.Local(img, "thumb-shown", func() bool { return false })
+				imgPose := ui.Pose{}
+				if !*shown {
+					imgPose, *shown = ui.Pose{Scale: 0.97, Fade: 0.65}, true
+					c.Invalidate()
+				}
+				img.AnimatePose(imgPose, ui.Smooth)
 			} else if ready {
-				ui.Text(c, "无可用预览").FontSize(12).TextColor(ui.Hex("#b4b9c4"))
+				ui.Text(c, "无可用预览").FontSize(11.5).TextColor(t.TextMuted)
+			} else {
+				// Subtle theme-matched loading emblem breathing over the light/dark shimmer wave
+				pulse := thumbBox.Loop("thumb-pulse", 1350*time.Millisecond, ui.EaseInOut)
+				alpha := float32(0.22 + 0.24*(1-absFloat32(1-2*pulse)))
+				emblemCol := ui.RGBA(100, 116, 139, alpha)
+				if p.dark {
+					emblemCol = ui.RGBA(203, 213, 225, alpha*0.85)
+				}
+				ui.Icon(c, iconMountain).FontSize(22).TextColor(emblemCol)
 			}
-			checked := a.isSelected(i)
-			ui.Checkbox(c, &checked, "").Absolute().Top(5).Left(5).Padding(3).Radius(5).
-				Background(t.Background).Label("选择 " + photo.Name).
+
+			// Translucent glass selection checkbox pill (top-right so top-left marquee press stays unobstructed)
+			checked := selected
+			cbBg := ui.RGBA(24, 24, 26, 0.58)
+			if !p.dark {
+				cbBg = ui.RGBA(255, 255, 255, 0.84)
+			}
+			if selected {
+				cbBg = t.Accent.Alpha(0.24)
+			}
+			ui.Checkbox(c, &checked, "").Absolute().Top(6).Right(6).Padding(3).Radius(7).
+				Background(cbBg).Border(1, ui.RGBA(255, 255, 255, 0.25)).
+				Label("选择 " + photo.Name).
 				// Leave the checkbox's pointer interaction to the native control.
 				HandleInput(func(ui.InputEvent) bool { return false }).
 				OnChange(func() { a.setSelected(i, checked) })
 		})
-		ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-			ui.Text(c, photo.Name).Grow(1).MinWidth(0).FontSize(13).FontWeight(600).SingleLine()
-			ui.Text(c, photo.Kind).FontSize(10).Bold().TextColor(t.TextMuted)
-		})
-		taken := photo.Taken[:min(16, len(photo.Taken))]
-		if photo.DateSource == "文件修改时间" {
-			taken += " *"
-		}
-		ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-			ui.Text(c, taken).Grow(1).MinWidth(0).SingleLine().FontSize(11).TextColor(t.TextMuted)
-			ui.Text(c, formatBytes(photo.Size)).FontSize(11).TextColor(t.TextMuted)
+
+		// Card metadata footer
+		ui.Column(c).FillWidth().Gap(2).Padding(0, 2).Children(func() {
+			ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+				ui.Text(c, photo.Name).Grow(1).MinWidth(0).FontSize(12.5).FontWeight(600).SingleLine()
+				kindBg, kindFg := p.pillBg, p.pillText
+				switch photo.Kind {
+				case "RAW":
+					kindBg, kindFg = p.rawBg, p.rawText
+				case "JPEG":
+					kindBg, kindFg = p.jpegBg, p.jpegText
+				}
+				ui.Box(c).Padding(1.5, 5.5).Radius(5).Background(kindBg).Children(func() {
+					ui.Text(c, photo.Kind).FontSize(9.5).Bold().TextColor(kindFg)
+				})
+			})
+			taken := photo.Taken[:min(16, len(photo.Taken))]
+			if photo.DateSource == "文件修改时间" {
+				taken += " *"
+			}
+			ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+				ui.Text(c, taken).Grow(1).MinWidth(0).SingleLine().FontSize(10.5).TextColor(t.TextMuted)
+				ui.Text(c, formatBytes(photo.Size)).FontSize(10.5).TextColor(t.TextMuted)
+			})
 		})
 	})
 }
@@ -205,6 +322,7 @@ func (a *browser) galleryPointer(layout galleryLayout, ev ui.InputEvent) bool {
 				if at >= 0 && at == d.at {
 					a.selectPhoto(at, d.mods)
 					if ev.Clicks == 2 {
+						a.previewDir = 0
 						a.openPreview(a.filtered[at], at)
 					}
 				} else if d.at < 0 && d.mods&(ui.Cmd|ui.Ctrl|ui.Shift) == 0 {
@@ -247,8 +365,9 @@ func (a *browser) selectMarquee(layout galleryLayout) {
 	} else {
 		a.clearSelection()
 	}
-	first := max(0, int(b.Y/(layout.h+galleryGap))) * layout.cols
-	last := min(len(a.filtered), (int((b.Y+b.H)/(layout.h+galleryGap))+1)*layout.cols)
+	stride := layout.h + galleryGap
+	first := max(0, int((b.Y-layout.top)/stride)) * layout.cols
+	last := min(len(a.filtered), max(0, int((b.Y+b.H-layout.top)/stride)+1)*layout.cols)
 	for pos := first; pos < last; pos++ {
 		r := layout.rect(pos)
 		if r.X < b.X+b.W && r.X+r.W > b.X && r.Y < b.Y+b.H && r.Y+r.H > b.Y {
@@ -264,7 +383,7 @@ func (a *browser) scrollMarquee(c *ui.Context, layout galleryLayout) {
 	}
 	var step float32
 	switch {
-	case d.pointer.Y < 28:
+	case d.pointer.Y < layout.top+24:
 		step = -14
 	case d.pointer.Y > g.height-28:
 		step = 14
@@ -307,6 +426,7 @@ func (a *browser) galleryKeys(view ui.Element, layout galleryLayout, height floa
 	view.OnShortcut(0, ui.KeyEnd, func() { a.chooseByKey(len(a.filtered)-1, 0, layout, height) })
 	view.OnShortcut(0, ui.KeyEnter, func() {
 		if a.cursor >= 0 {
+			a.previewDir = 0
 			a.openPreview(a.filtered[a.cursor], a.cursor)
 		}
 	})
@@ -315,6 +435,6 @@ func (a *browser) galleryKeys(view ui.Element, layout galleryLayout, height floa
 func (a *browser) chooseByKey(pos int, mods ui.Modifiers, layout galleryLayout, height float32) {
 	a.selectPhoto(pos, mods)
 	r := layout.rect(pos)
-	a.gallery.scroll.Y = min(a.gallery.scroll.Y, r.Y)
-	a.gallery.scroll.Y = max(a.gallery.scroll.Y, r.Y+r.H-height)
+	a.gallery.scroll.Y = min(a.gallery.scroll.Y, max(0, r.Y-layout.top))
+	a.gallery.scroll.Y = max(a.gallery.scroll.Y, r.Y+r.H-(height-galleryBottomInset))
 }

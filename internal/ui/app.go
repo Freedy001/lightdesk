@@ -18,7 +18,12 @@ func Run(lib *server.Library) error {
 	mygo.App.WhenReady(func() {
 		app.window = mygo.NewWindow(mygo.WindowOptions{
 			Title: "A7C Browser", Width: 1400, Height: 920,
-			MinWidth: 860, MinHeight: 580, Content: ui.View(app.view),
+			MinWidth: 860, MinHeight: 580,
+			StateKey:       "a7c-browser-main",
+			TitleBarStyle:  mygo.TitleBarHiddenInset,
+			TitleBarHeight: 52,
+			Vibrancy:       mygo.VibrancySidebar,
+			Content:        ui.View(app.view),
 		})
 		app.update = app.window.Update
 		app.window.OnClosed(cancel)
