@@ -72,11 +72,17 @@ func TestNativeBrowserInteractions(t *testing.T) {
 	}
 	first, second, third, fourth := card(0), card(1), card(2), card(3)
 
-	click("选择 " + a.Photos[0].Name)
-	click("选择 " + a.Photos[1].Name)
-	chosen(2)
-	click("选择 " + a.Photos[0].Name)
+	tt.ClickAt(center(first))
 	chosen(1)
+	if err := tt.ClickWith(ui.Cmd, a.Photos[1].Name); err != nil {
+		t.Fatal(err)
+	}
+	chosen(2)
+	if err := tt.ClickWith(ui.Cmd, a.Photos[0].Name); err != nil {
+		t.Fatal(err)
+	}
+	chosen(1)
+	tt.Advance(600 * time.Millisecond)
 	tt.ClickAt(center(first))
 	chosen(1)
 	if err := tt.ClickWith(ui.Cmd, a.Photos[1].Name); err != nil {
@@ -124,9 +130,9 @@ func TestNativeBrowserInteractions(t *testing.T) {
 	chosen(1)
 
 	a.Destination = t.TempDir()
-	tt.Key(ui.Cmd, ui.KeyC)
+	click("复制所选")
 	if a.CopyQueue == nil || a.CopyQueue.Total != 1 || !tt.HasText("正在估算剩余时间…") {
-		t.Fatal("copy shortcut did not start an inline copy task")
+		t.Fatal("copy button did not start an inline copy task")
 	}
 	tt.ClickAt(center(second))
 	click("追加复制")

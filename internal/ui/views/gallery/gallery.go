@@ -1,11 +1,17 @@
 package gallery
 
 import (
+	"maps"
+	"path/filepath"
+	"slices"
+	"time"
+
 	"github.com/egoist/mygo/ui"
 	"lightdesk/internal/ui/state"
 	"lightdesk/internal/ui/theme"
-	"time"
 )
+
+const dragHoldDelay = 220 * time.Millisecond
 
 func View(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, topInset float32) {
 	// 视口样式示意，顶部工具栏和底部状态栏由 mainStage 叠在滚动区上。
@@ -21,7 +27,8 @@ func View(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, topInse
 		w, h = max(winW-state.SidebarWidth-1, 1), winH
 	}
 	layout := a.GridLayout(w, topInset)
-	// 框选拖到边缘时先自动滚动，再用更新后的偏移计算本帧的卡片范围。
+	// 按住已选照片片刻后聚合到鼠标下开始拖拽；普通框选拖到边缘时自动滚动。
+	updateDragHold(a, c, layout)
 	scrollMarquee(a, c, layout)
 	y := min(g.Scroll.Y, max(0, layout.Content-h))
 	if y > g.LastScrollY+1 {
@@ -49,8 +56,13 @@ func View(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, topInse
 		ScrollbarInsets(topInset, 2, state.GalleryBottomInset, 0).
 		TrackScroll(&g.Scroll).Focusable().FocusRingOffset(-2).
 		Role(ui.RoleList).Label("照片网格").Multiselectable(true)
+	if g.Drag != nil && g.Drag.Transferring {
+		view.Cursor(ui.CursorGrabbing)
+	}
 	view.HandleInput(func(ev ui.InputEvent) bool { return pointer(a, layout, ev) })
+	galleryContextMenu(a, c, view)
 	view.DrawOver(func(painter *ui.Painter, r ui.Rect) {
+		g.OriginX, g.OriginY = r.X, r.Y
 		if scale := painter.Scale(); scale > 0 {
 			g.DisplayScale = scale
 		}
@@ -59,7 +71,7 @@ func View(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, topInse
 			g.Width, g.Height = r.W, r.H
 			c.Invalidate()
 		}
-		if d := g.Drag; d != nil && d.Moved {
+		if d := g.Drag; d != nil && d.Moved && !d.Transferring {
 			// 框选矩形记录在内容坐标中，减去滚动偏移后裁到视口内。
 			b := d.Box(g.Scroll.Y)
 			x0, y0 := max(b.X, 0), max(b.Y-g.Scroll.Y, 0)
@@ -90,16 +102,26 @@ func View(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, topInse
 
 func pointer(a *state.Browser, layout state.Layout, ev ui.InputEvent) bool {
 	g := &a.Gallery
+	originX := g.OriginX
+	if originX == 0 {
+		originX = state.SidebarWidth + 1
+	}
 	switch ev.Kind {
 	case ui.InputPointerDown:
 		if ev.Button != 0 || ev.Pointer == ui.PointerTouch {
 			return false
 		}
+		at := layout.ItemAt(ev.X, ev.Y+g.Scroll.Y, len(a.Filtered))
+		startedOnSelected := at >= 0 && a.IsSelected(a.Filtered[at])
 		g.Drag = &state.Marquee{
-			Start:   ui.Point{X: ev.X, Y: ev.Y + g.Scroll.Y},
-			Pointer: ui.Point{X: ev.X, Y: ev.Y},
-			Mods:    ev.Mods,
-			At:      layout.ItemAt(ev.X, ev.Y+g.Scroll.Y, len(a.Filtered)),
+			Start:             ui.Point{X: ev.X, Y: ev.Y + g.Scroll.Y},
+			Pointer:           ui.Point{X: ev.X, Y: ev.Y},
+			WinPointer:        ui.Point{X: originX + ev.X, Y: g.OriginY + ev.Y},
+			Base:              maps.Clone(a.Selected),
+			Mods:              ev.Mods,
+			At:                at,
+			StartedOnSelected: startedOnSelected,
+			PressTime:         ev.Time,
 		}
 		return true
 	case ui.InputPointerMove, ui.InputPointerUp:
@@ -108,14 +130,43 @@ func pointer(a *state.Browser, layout state.Layout, ev ui.InputEvent) bool {
 			return false
 		}
 		d.Pointer = ui.Point{X: ev.X, Y: ev.Y}
+		d.WinPointer = ui.Point{X: originX + ev.X, Y: g.OriginY + ev.Y}
+		d.Mods = ev.Mods
+
 		if ev.Canceled {
 			if d.Moved {
 				a.RestoreSelection(d.Base)
 			}
+			if a.Folders != nil {
+				a.Folders.DropTarget = ""
+			}
+		} else if d.Transferring || (d.StartedOnSelected && a.Task == "" && !a.Picking && ev.X < 0) {
+			if !d.Transferring {
+				beginPhotoTransfer(a, d, layout, ev.Time)
+			}
+			updateTransferTarget(a, d, ev.X)
 		} else {
 			a.SelectMarquee(layout)
 		}
+
 		if ev.Kind == ui.InputPointerUp {
+			if d.Transferring {
+				var target string
+				if a.Folders != nil {
+					target = a.Folders.DropTarget
+					a.Folders.DropTarget = ""
+				}
+				copyMode := ev.Mods&ui.Alt != 0
+				g.Drag = nil
+				if !ev.Canceled && target != "" {
+					if copyMode {
+						a.CopySelectedToFolder(target)
+					} else {
+						a.MoveSelectedToFolder(target)
+					}
+				}
+				return true
+			}
 			if !d.Moved && !ev.Canceled {
 				at := layout.ItemAt(ev.X, ev.Y+g.Scroll.Y, len(a.Filtered))
 				if at >= 0 && at == d.At {
@@ -136,9 +187,132 @@ func pointer(a *state.Browser, layout state.Layout, ev ui.InputEvent) bool {
 	}
 }
 
+func updateDragHold(a *state.Browser, c *ui.Context, layout state.Layout) {
+	d := a.Gallery.Drag
+	if d == nil || !d.StartedOnSelected || d.Moved || d.Transferring || a.Task != "" || a.Picking {
+		return
+	}
+	if d.PressTime.IsZero() {
+		d.PressTime = c.Now()
+	}
+	elapsed := c.Now().Sub(d.PressTime)
+	if elapsed >= dragHoldDelay {
+		beginPhotoTransfer(a, d, layout, c.Now())
+		updateTransferTarget(a, d, d.Pointer.X)
+		c.Invalidate()
+		return
+	}
+	c.After(dragHoldDelay - elapsed)
+}
+
+func updateTransferTarget(a *state.Browser, d *state.Marquee, localX float32) {
+	if a.Folders == nil {
+		return
+	}
+	// Spring-load Folders tab when dragging selected photos onto the tab or sidebar.
+	if a.SidebarTab == state.DatesTab {
+		tab := a.Folders.TabRect
+		if (tab.W > 0 && d.WinPointer.X >= tab.X && d.WinPointer.X <= tab.X+tab.W &&
+			d.WinPointer.Y >= tab.Y && d.WinPointer.Y <= tab.Y+tab.H) || localX < 0 {
+			a.SidebarTab = state.FoldersTab
+		}
+	}
+	if a.SidebarTab == state.FoldersTab {
+		a.Folders.DropTarget = a.Folders.FolderAt(d.WinPointer.X, d.WinPointer.Y)
+	} else {
+		a.Folders.DropTarget = ""
+	}
+}
+
+func beginPhotoTransfer(a *state.Browser, d *state.Marquee, layout state.Layout, now time.Time) {
+	a.RestoreSelection(d.Base)
+	d.Transferring = true
+	d.Moved = true
+	d.GatherAt = now
+
+	g := &a.Gallery
+	originX := g.OriginX
+	if originX == 0 {
+		originX = state.SidebarWidth + 1
+	}
+
+	// Build up to 5 stacked cards (back-to-front), keeping the grabbed photo on top.
+	const maxStack = 5
+	topPhotoIdx := -1
+	if d.At >= 0 && d.At < len(a.Filtered) {
+		topPhotoIdx = a.Filtered[d.At]
+	}
+	var others []int
+	for _, idx := range a.Filtered {
+		if a.IsSelected(idx) && idx != topPhotoIdx {
+			others = append(others, idx)
+		}
+	}
+	// Prefer selected cards closest to the grabbed position so they sweep in visibly.
+	if d.At >= 0 && len(others) > maxStack-1 {
+		slices.SortFunc(others, func(i, j int) int {
+			pi, pj := slices.Index(a.Filtered, i), slices.Index(a.Filtered, j)
+			di, dj := pi-d.At, pj-d.At
+			if di < 0 {
+				di = -di
+			}
+			if dj < 0 {
+				dj = -dj
+			}
+			return di - dj
+		})
+		others = others[:maxStack-1]
+	}
+
+	// Order back-to-front: others first, grabbed card last (on top).
+	ordered := make([]int, 0, min(maxStack, len(a.Selected)))
+	for i := len(others) - 1; i >= 0; i-- {
+		ordered = append(ordered, others[i])
+	}
+	if topPhotoIdx >= 0 && a.IsSelected(topPhotoIdx) {
+		ordered = append(ordered, topPhotoIdx)
+	}
+
+	// Resting fan geometry (indexed from top = 0 outward to back = 4).
+	fanPresets := [...]struct {
+		dx, dy, angle, alpha float32
+	}{
+		{0, 0, 0, 1.0},
+		{10, -2, 7.5, 0.90},
+		{-10, 3, -8.5, 0.82},
+		{15, 5, 13.0, 0.72},
+		{-14, -5, -13.0, 0.64},
+	}
+
+	d.Stack = d.Stack[:0]
+	total := len(ordered)
+	for i, photoIdx := range ordered {
+		depth := total - 1 - i // 0 = top card, 1..4 = layers behind
+		preset := fanPresets[min(depth, len(fanPresets)-1)]
+
+		var fromDX, fromDY float32
+		if pos := slices.Index(a.Filtered, photoIdx); pos >= 0 {
+			r := layout.Rect(pos)
+			cx := originX + r.X + r.W/2
+			cy := g.OriginY + r.Y - g.Scroll.Y + r.H/2
+			fromDX = max(float32(-220), min(float32(220), cx-d.WinPointer.X))
+			fromDY = max(float32(-220), min(float32(220), cy-d.WinPointer.Y))
+		}
+		d.Stack = append(d.Stack, state.DragStackCard{
+			PhotoID:  a.Photos[photoIdx].ID,
+			FromDX:   fromDX,
+			FromDY:   fromDY,
+			FanDX:    preset.dx,
+			FanDY:    preset.dy,
+			FanAngle: preset.angle,
+			Alpha:    preset.alpha,
+		})
+	}
+}
+
 func scrollMarquee(a *state.Browser, c *ui.Context, layout state.Layout) {
 	g, d := &a.Gallery, a.Gallery.Drag
-	if d == nil || !d.Moved || g.Height < 56 {
+	if d == nil || !d.Moved || d.Transferring || g.Height < 56 {
 		return
 	}
 	var step float32
@@ -197,4 +371,31 @@ func chooseByKey(a *state.Browser, pos int, mods ui.Modifiers, layout state.Layo
 	r := layout.Rect(pos)
 	a.Gallery.Scroll.Y = min(a.Gallery.Scroll.Y, max(0, r.Y-layout.Top))
 	a.Gallery.Scroll.Y = max(a.Gallery.Scroll.Y, r.Y+r.H-(height-state.GalleryBottomInset))
+}
+
+func galleryContextMenu(a *state.Browser, c *ui.Context, el ui.Element) {
+	el.ContextMenu(func(m *ui.Menu) {
+		pasteLabel := "粘贴"
+		if folder := a.ActiveFolder(); folder != "" {
+			pasteLabel = "粘贴到 " + filepath.Base(folder)
+		}
+		if m.Item(pasteLabel).Shortcut(ui.Cmd, ui.KeyV).Disabled(!a.CanImportToFolder()).Chosen() {
+			a.PasteFromClipboard(c)
+		}
+		if a.CanUndo() {
+			if m.Item("撤销").Shortcut(ui.Cmd, ui.KeyZ).Chosen() {
+				a.Undo()
+			}
+		}
+		m.Separator()
+		if m.Item("全选").Shortcut(ui.Cmd, ui.KeyA).Disabled(len(a.Filtered) == 0).Chosen() {
+			a.SelectAll()
+		}
+		if m.Item("取消选择").Disabled(len(a.Selected) == 0).Chosen() {
+			a.ClearSelection()
+		}
+		if m.Item("重新扫描").Disabled(a.Root == "" || a.Task != "" || a.Picking).Chosen() {
+			a.Scan(a.Root)
+		}
+	})
 }

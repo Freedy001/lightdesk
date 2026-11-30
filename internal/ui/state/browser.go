@@ -43,22 +43,41 @@ type DateGroup struct {
 
 // GalleryState stores scroll, viewport measurement, and active marquee drag state.
 type GalleryState struct {
-	Scroll, Dates ui.ScrollState
-	Width, Height float32
-	DisplayScale  float32
-	LastScrollY   float32
-	ScrollDir     int
-	Drag          *Marquee
+	Scroll, Dates    ui.ScrollState
+	Width, Height    float32
+	OriginX, OriginY float32
+	DisplayScale     float32
+	LastScrollY      float32
+	ScrollDir        int
+	Drag             *Marquee
 }
 
-// Marquee tracks an active rubber-band selection drag on the photo grid.
+// DragStackCard stores one photo in the macOS Photos-style fanned drag stack
+// and its initial offset from the pointer when gathering began.
+type DragStackCard struct {
+	PhotoID  string
+	FromDX   float32
+	FromDY   float32
+	FanDX    float32
+	FanDY    float32
+	FanAngle float32
+	Alpha    float32
+}
+
+// Marquee tracks an active rubber-band selection drag or hold-to-gather photo drag on the photo grid.
 type Marquee struct {
-	Start, Pointer ui.Point
-	Base           map[int]uint64
-	Mods           ui.Modifiers
-	At             int
-	Moved          bool
-	LastScroll     time.Time
+	Start, Pointer    ui.Point
+	WinPointer        ui.Point
+	Base              map[int]uint64
+	Mods              ui.Modifiers
+	At                int
+	Moved             bool
+	StartedOnSelected bool
+	Transferring      bool
+	PressTime         time.Time
+	GatherAt          time.Time
+	Stack             []DragStackCard
+	LastScroll        time.Time
 }
 
 // PreviewState holds the lightbox dialog state, zoom/pan viewport, LRU cache,
@@ -150,6 +169,13 @@ type Browser struct {
 	Destination string
 	ByDate      bool
 	CopyResult  string
+
+	NewFolderOpen   bool
+	NewFolderParent string
+	NewFolderName   string
+	NewFolderErr    string
+
+	UndoStack []UndoEntry
 
 	Preview PreviewState
 

@@ -63,6 +63,9 @@ func Dialog(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette) {
 		c.OnWindowShortcut(0, ui.KeyMinus, func() { a.StepPreviewZoom(1 / 1.25) })
 		c.OnWindowShortcut(0, ui.Key0, a.ResetPreviewView)
 		c.OnWindowShortcut(0, ui.KeySpace, a.ClosePreview)
+		for _, mods := range []ui.Modifiers{ui.Super, ui.Ctrl} {
+			c.OnWindowShortcut(mods, ui.KeyC, func() { a.CopySelectionToClipboard(c) })
+		}
 	})
 	if dialog.Dismissed() {
 		a.ClosePreview()

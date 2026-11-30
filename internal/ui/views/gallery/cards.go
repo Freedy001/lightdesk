@@ -1,12 +1,15 @@
 package gallery
 
 import (
+	"fmt"
+	"path/filepath"
+	"time"
+
 	"github.com/egoist/mygo/ui"
 	"lightdesk/internal/ui/format"
 	"lightdesk/internal/ui/icons"
 	"lightdesk/internal/ui/state"
 	"lightdesk/internal/ui/theme"
-	"time"
 )
 
 func absFloat32(v float32) float32 {
@@ -14,6 +17,17 @@ func absFloat32(v float32) float32 {
 		return -v
 	}
 	return v
+}
+
+func folderMenuLabel(root, dir string) string {
+	if dir == root {
+		return filepath.Base(root) + "（根目录）"
+	}
+	rel, err := filepath.Rel(root, dir)
+	if err != nil || rel == "." {
+		return filepath.Base(dir)
+	}
+	return rel
 }
 
 func shimmerGradient(base, hi ui.Color, phase float32) ui.LinearGradient {
@@ -59,14 +73,67 @@ func photoCard(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, po
 		Role(ui.RoleListItem).Label(photo.Name).PositionInSet(pos+1, len(a.Filtered)).
 		AccessSelected(selected).
 		OnClick(func() { a.SelectPhoto(pos, 0) })
+	card.ContextMenu(func(m *ui.Menu) {
+		if !a.IsSelected(i) {
+			a.SelectPhoto(pos, 0)
+		}
+		n := len(a.Selected)
+		copyLabel := "复制"
+		deleteLabel := "删除"
+		if n > 1 {
+			copyLabel = fmt.Sprintf("复制 (%d 张)", n)
+			deleteLabel = fmt.Sprintf("删除 (%d 张)", n)
+		}
+		if m.Item("预览照片").Chosen() {
+			a.Preview.Dir = 0
+			a.OpenPreview(i, pos)
+		}
+		m.Separator()
+		if m.Item(copyLabel).Shortcut(ui.Cmd, ui.KeyC).Disabled(n == 0).Chosen() {
+			a.CopySelectionToClipboard(c)
+		}
+		pasteLabel := "粘贴"
+		if folder := a.ActiveFolder(); folder != "" {
+			pasteLabel = "粘贴到 " + filepath.Base(folder)
+		}
+		if m.Item(pasteLabel).Shortcut(ui.Cmd, ui.KeyV).Disabled(!a.CanImportToFolder()).Chosen() {
+			a.PasteFromClipboard(c)
+		}
+		if folders := a.Folders.AllFolders(a.Root); len(folders) > 0 && n > 0 {
+			busy := a.Task != "" || a.Picking
+			m.Submenu("移动到文件夹", func(sub *ui.Menu) {
+				for _, dir := range folders {
+					label := folderMenuLabel(a.Root, dir)
+					if sub.Item(label).Disabled(busy || dir == a.ActiveFolder()).Chosen() {
+						a.MoveSelectedToFolder(dir)
+					}
+				}
+			}).Disabled(busy)
+			m.Submenu("复制到文件夹", func(sub *ui.Menu) {
+				for _, dir := range folders {
+					label := folderMenuLabel(a.Root, dir)
+					if sub.Item(label).Disabled(busy).Chosen() {
+						a.CopySelectedToFolder(dir)
+					}
+				}
+			}).Disabled(busy)
+		}
+		if m.Item("复制到目标文件夹…").Disabled(n == 0 || !a.CanQueueCopy()).Chosen() {
+			a.CopySelected()
+		}
+		m.Separator()
+		if m.Item(deleteLabel).Danger().Shortcut(ui.Cmd, ui.KeyBackspace).Disabled(n == 0 || a.Task != "" || a.Picking).Chosen() {
+			a.DeleteSelected()
+		}
+	})
 
 	hovered := card.Hovered() && a.Gallery.Drag == nil
 	bg, border := p.CardBg, p.CardBorder
 	borderW := float32(1)
 	if selected {
 		bg, border = p.CardSelected, t.Accent
-		borderW = 1.5
-		card.Shadow(0, 6, 20, 0, t.Accent.Alpha(0.24))
+		borderW = 2
+		card.Shadow(0, 6, 22, 0, t.Accent.Alpha(0.28))
 	} else if focused && pos == a.Cursor {
 		bg, border = p.CardHoverBg, t.Accent.Alpha(0.85)
 		borderW = 1.5
@@ -87,6 +154,9 @@ func photoCard(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, po
 		pose = ui.Pose{Y: -3, Scale: 1.012}
 	}
 	card.AnimatePose(pose, ui.Snappy)
+	if selected && a.Gallery.Drag != nil && a.Gallery.Drag.Transferring {
+		card.Opacity(0.42)
+	}
 
 	card.Children(func() {
 		// Photo thumbnail frame
@@ -130,22 +200,6 @@ func photoCard(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, po
 				}
 				ui.Icon(c, icons.Mountain).FontSize(22).TextColor(emblemCol)
 			}
-
-			// Translucent glass selection checkbox pill (top-right so top-left state.Marquee press stays unobstructed)
-			checked := selected
-			cbBg := ui.RGBA(24, 24, 26, 0.58)
-			if !p.Dark {
-				cbBg = ui.RGBA(255, 255, 255, 0.84)
-			}
-			if selected {
-				cbBg = t.Accent.Alpha(0.24)
-			}
-			ui.Checkbox(c, &checked, "").Absolute().Top(6).Right(6).Padding(3).Radius(7).
-				Background(cbBg).Border(1, ui.RGBA(255, 255, 255, 0.25)).
-				Label("选择 " + photo.Name).
-				// Leave the checkbox's pointer interaction to the native control.
-				HandleInput(func(ui.InputEvent) bool { return false }).
-				OnChange(func() { a.SetSelected(i, checked) })
 		})
 
 		// Card metadata footer

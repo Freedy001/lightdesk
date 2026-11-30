@@ -66,6 +66,7 @@ type Library struct {
 	stagedRoot    string
 	previewSlots  chan struct{}
 	thumbGenSlots chan struct{}
+	TrashFile     func(string) (string, error)
 }
 
 func New(cache string) *Library {

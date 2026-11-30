@@ -15,6 +15,13 @@ func Tabs(a *state.Browser, c *ui.Context, t *ui.Theme) {
 			Radius(1).Background(t.Accent).PassThrough().Transition(theme.SwitchMotion)
 		for i, label := range labels {
 			tab := tabs.Tab(i).Width(width).Padding(6, 0).Center().Label(label)
+			if i == state.FoldersTab {
+				tab.DrawOver(func(_ *ui.Painter, r ui.Rect) {
+					if a.Folders != nil {
+						a.Folders.TabRect = r
+					}
+				})
+			}
 			text := t.TextMuted
 			if i == a.SidebarTab || tab.Hovered() {
 				text = t.Text

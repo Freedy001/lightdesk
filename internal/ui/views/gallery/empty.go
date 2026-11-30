@@ -10,7 +10,9 @@ import (
 
 func Empty(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, topInset float32) {
 	folder := a.ActiveFolder()
-	ui.Column(c).Absolute().Fill().Padding(topInset, 24, state.GalleryBottomInset, 24).Center().Children(func() {
+	root := ui.Column(c).Absolute().Fill().Padding(topInset, 24, state.GalleryBottomInset, 24).Center()
+	galleryContextMenu(a, c, root)
+	root.Children(func() {
 		card := ui.Column(c).Width(420).Padding(28, 32).Center().Gap(14).Radius(24).
 			Material(glass.Glass{Tint: p.GlassTint, Clarity: 0.25}).
 			Border(1, p.CardBorder).
@@ -62,8 +64,13 @@ func Empty(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, topIns
 				}
 			case len(a.Photos) == 0 || folder != "" && a.Folders.Counts[folder] == 0:
 				ui.Text(c, "这个文件夹中没有照片").FontSize(18).FontWeight(600)
-				ui.Text(c, "支持 JPEG、PNG、GIF、WebP、BMP、TIFF、HEIC、ARW 和 DNG。").
-					FontSize(12.5).TextColor(t.TextMuted).TextAlign(ui.Center)
+				if folder != "" {
+					ui.Text(c, "支持从外部拖入照片，或按 ⌘V / 右键粘贴图片到此文件夹。").
+						FontSize(12.5).TextColor(t.TextMuted).TextAlign(ui.Center)
+				} else {
+					ui.Text(c, "支持 JPEG、PNG、GIF、WebP、BMP、TIFF、HEIC、ARW 和 DNG。").
+						FontSize(12.5).TextColor(t.TextMuted).TextAlign(ui.Center)
+				}
 			default:
 				ui.Text(c, "没有符合条件的照片").FontSize(18).FontWeight(600)
 				ui.Text(c, "试试其他日期、文件类型或搜索词。").FontSize(12.5).TextColor(t.TextMuted)
