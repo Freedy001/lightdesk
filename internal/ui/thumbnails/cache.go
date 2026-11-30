@@ -109,6 +109,11 @@ func ReadGrid(ctx context.Context, lib *server.Library, photo server.Photo) (*ui
 
 // ReadBitmap loads and scales a preview bitmap from lib.
 func ReadBitmap(ctx context.Context, lib *server.Library, id string, maxSide int) (*ui.Bitmap, error) {
+	if rgba, err := lib.DecodePreview(ctx, id, maxSide); err != nil {
+		return nil, err
+	} else if rgba != nil {
+		return ui.NewBitmap(rgba), nil
+	}
 	f, err := lib.OpenPreview(ctx, id)
 	if err != nil {
 		return nil, err

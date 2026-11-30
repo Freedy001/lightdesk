@@ -34,11 +34,12 @@ func TestPortraitBackdropFollowsTheme(t *testing.T) {
 	})
 
 	for _, tc := range []struct {
-		mode theme.Mode
-		want color.RGBA
+		mode        theme.Mode
+		wantGrid    color.RGBA
+		wantPreview color.RGBA
 	}{
-		{theme.Dark, color.RGBA{A: 255}},
-		{theme.Light, color.RGBA{R: 255, G: 255, B: 255, A: 255}},
+		{theme.Dark, color.RGBA{A: 255}, color.RGBA{R: 0x14, G: 0x14, B: 0x16, A: 255}},
+		{theme.Light, color.RGBA{R: 255, G: 255, B: 255, A: 255}, color.RGBA{R: 0xF2, G: 0xF2, B: 0xF5, A: 255}},
 	} {
 		a.Theme = tc.mode
 		tt.Frame()
@@ -47,8 +48,8 @@ func TestPortraitBackdropFollowsTheme(t *testing.T) {
 			t.Fatal("missing portrait photo card")
 		}
 		x, y := int(card.Bounds.X+16), int(card.Bounds.Y+55)
-		if got := tt.Image().RGBAAt(x, y); got != tc.want {
-			t.Errorf("theme %d grid backdrop = %v, want %v", tc.mode, got, tc.want)
+		if got := tt.Image().RGBAAt(x, y); got != tc.wantGrid {
+			t.Errorf("theme %d grid backdrop = %v, want %v", tc.mode, got, tc.wantGrid)
 		}
 
 		a.Preview.Open, a.Preview.At, a.Preview.Image = true, 0, bitmap
@@ -59,8 +60,8 @@ func TestPortraitBackdropFollowsTheme(t *testing.T) {
 			t.Fatal("missing preview dialog")
 		}
 		x, y = int(panel.Bounds.X+28), int(panel.Bounds.Y+panel.Bounds.H/2)
-		if got := tt.Image().RGBAAt(x, y); got != tc.want {
-			t.Errorf("theme %d preview backdrop = %v, want %v", tc.mode, got, tc.want)
+		if got := tt.Image().RGBAAt(x, y); got != tc.wantPreview {
+			t.Errorf("theme %d preview backdrop = %v, want %v", tc.mode, got, tc.wantPreview)
 		}
 		a.ClosePreview()
 	}

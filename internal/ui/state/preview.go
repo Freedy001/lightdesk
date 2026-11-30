@@ -3,8 +3,21 @@ package state
 import (
 	"context"
 
+	"github.com/egoist/mygo/ui"
 	"lightdesk/internal/server"
 	"lightdesk/internal/ui/thumbnails"
+)
+
+const (
+	previewBaseMaxSide  = 2400
+	previewLargeMaxSide = 2560
+	previewHiResMaxSide = 4800
+	previewCacheCap     = 6
+
+	PreviewMinZoom     float32 = 1.0
+	PreviewMaxZoom     float32 = 8.0
+	PreviewDoubleZoom  float32 = 2.5
+	previewStageMargin float32 = 16
 )
 
 // RequestThumbnails queues background thumbnail loads for the visible filtered photo indices.
@@ -23,13 +36,110 @@ func (a *Browser) RequestThumbnails(visible []int) {
 	a.Thumbnails.Request(photos, workers, a.Lib, a.Update)
 }
 
+func (a *Browser) ensurePreviewRuntime() {
+	if a.Preview.slot == nil {
+		a.Preview.slot = make(chan struct{}, 2)
+	}
+	if a.Preview.prefetchSlot == nil {
+		a.Preview.prefetchSlot = make(chan struct{}, 1)
+	}
+	if a.Preview.cache == nil {
+		a.Preview.cache = make(map[string]previewCacheItem)
+	}
+	if a.Preview.prefetching == nil {
+		a.Preview.prefetching = make(map[string]bool)
+	}
+	if a.Preview.Zoom < PreviewMinZoom {
+		a.Preview.Zoom = PreviewMinZoom
+	}
+}
+
+func (a *Browser) previewTargetSide() int {
+	scale := a.Preview.DisplayScale
+	if scale <= 0 {
+		scale = 2
+	}
+	need := int(max(a.Preview.StageW, a.Preview.StageH) * scale)
+	if need > 2800 {
+		return previewLargeMaxSide
+	}
+	return previewBaseMaxSide
+}
+
+func (a *Browser) previewCacheGet(id string) (previewCacheItem, bool) {
+	item, ok := a.Preview.cache[id]
+	if !ok {
+		return previewCacheItem{}, false
+	}
+	a.Preview.cacheClock++
+	item.used = a.Preview.cacheClock
+	a.Preview.cache[id] = item
+	return item, true
+}
+
+func (a *Browser) previewCachePut(id string, bitmap *ui.Bitmap, maxSide int) {
+	if bitmap == nil {
+		return
+	}
+	a.ensurePreviewRuntime()
+	a.Preview.cacheClock++
+	a.Preview.cache[id] = previewCacheItem{
+		bitmap:  bitmap,
+		maxSide: maxSide,
+		used:    a.Preview.cacheClock,
+	}
+	for len(a.Preview.cache) > previewCacheCap {
+		var oldest string
+		for k, v := range a.Preview.cache {
+			if k == id {
+				continue
+			}
+			if oldest == "" || v.used < a.Preview.cache[oldest].used {
+				oldest = k
+			}
+		}
+		if oldest == "" {
+			break
+		}
+		delete(a.Preview.cache, oldest)
+	}
+}
+
+// ResetPreviewCache cancels background prefetches and clears cached preview bitmaps.
+func (a *Browser) ResetPreviewCache() {
+	if a.Preview.prefetchCancel != nil {
+		a.Preview.prefetchCancel()
+		a.Preview.prefetchCancel = nil
+	}
+	a.Preview.cache = make(map[string]previewCacheItem)
+	a.Preview.prefetching = make(map[string]bool)
+}
+
 func (a *Browser) OpenPreview(i, pos int) {
+	a.ensurePreviewRuntime()
 	a.ClosePreview()
 	ctx, cancel := context.WithCancel(a.Ctx)
 	a.Preview.cancel = cancel
 	a.Preview.Open = true
 	a.Preview.Photo, a.Preview.At = i, pos
+	a.ResetPreviewView()
+
 	id := a.Photos[i].ID
+	if cached, ok := a.previewCacheGet(id); ok {
+		a.Preview.Image = cached.bitmap
+		a.Preview.LoadedSide = cached.maxSide
+		a.Preview.Placeholder = nil
+		a.prefetchAdjacent(pos)
+		return
+	}
+
+	// Show the already-decoded grid thumbnail immediately while full preview decodes.
+	a.Preview.Placeholder = a.Thumbnails.Bitmap(id)
+	if a.Lib == nil || a.Update == nil {
+		return
+	}
+
+	targetSide := a.previewTargetSide()
 	go func() {
 		select {
 		case a.Preview.slot <- struct{}{}:
@@ -37,10 +147,116 @@ func (a *Browser) OpenPreview(i, pos int) {
 		case <-ctx.Done():
 			return
 		}
-		bitmap, err := thumbnails.ReadBitmap(ctx, a.Lib, id, 3200)
+		bitmap, err := thumbnails.ReadBitmap(ctx, a.Lib, id, targetSide)
 		a.Update(func() {
+			if err == nil && bitmap != nil {
+				a.previewCachePut(id, bitmap, targetSide)
+			}
 			if ctx.Err() == nil {
 				a.Preview.Image, a.Preview.Failed = bitmap, err != nil
+				if err == nil && bitmap != nil {
+					a.Preview.LoadedSide = targetSide
+					a.Preview.Placeholder = nil
+					if a.Preview.Zoom > 1.5 {
+						a.ensureHiResPreview()
+					}
+					a.prefetchAdjacent(pos)
+				}
+			}
+		})
+	}()
+}
+
+func (a *Browser) prefetchAdjacent(pos int) {
+	if a.Lib == nil || a.Update == nil || !a.Preview.Open {
+		return
+	}
+	if a.Preview.prefetchCancel != nil {
+		a.Preview.prefetchCancel()
+	}
+	ctx, cancel := context.WithCancel(a.Ctx)
+	a.Preview.prefetchCancel = cancel
+
+	var ids []string
+	for _, delta := range []int{1, -1} {
+		next := pos + delta
+		if next < 0 || next >= len(a.Filtered) {
+			continue
+		}
+		id := a.Photos[a.Filtered[next]].ID
+		if _, ok := a.Preview.cache[id]; ok || a.Preview.prefetching[id] {
+			continue
+		}
+		a.Preview.prefetching[id] = true
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return
+	}
+
+	targetSide := a.previewTargetSide()
+	go func() {
+		for _, id := range ids {
+			if ctx.Err() != nil {
+				a.Update(func() { delete(a.Preview.prefetching, id) })
+				continue
+			}
+			select {
+			case a.Preview.prefetchSlot <- struct{}{}:
+			case <-ctx.Done():
+				a.Update(func() { delete(a.Preview.prefetching, id) })
+				continue
+			}
+			bitmap, err := thumbnails.ReadBitmap(ctx, a.Lib, id, targetSide)
+			<-a.Preview.prefetchSlot
+			a.Update(func() {
+				delete(a.Preview.prefetching, id)
+				if err == nil && bitmap != nil {
+					a.previewCachePut(id, bitmap, targetSide)
+				}
+			})
+		}
+	}()
+}
+
+func (a *Browser) ensureHiResPreview() {
+	if !a.Preview.Open || a.Lib == nil || a.Update == nil || a.Preview.HiResLoading {
+		return
+	}
+	if a.Preview.Image == nil || a.Preview.LoadedSide >= previewHiResMaxSide {
+		return
+	}
+	w, h := a.Preview.Image.Size()
+	// If the decoded image is already smaller than the base cap, the source itself is smaller.
+	if max(w, h) < a.Preview.LoadedSide-8 {
+		a.Preview.LoadedSide = previewHiResMaxSide
+		return
+	}
+	if a.Preview.hiresCancel != nil {
+		a.Preview.hiresCancel()
+	}
+	ctx, cancel := context.WithCancel(a.Ctx)
+	a.Preview.hiresCancel = cancel
+	a.Preview.HiResLoading = true
+
+	photoIdx := a.Preview.Photo
+	id := a.Photos[photoIdx].ID
+	go func() {
+		select {
+		case a.Preview.slot <- struct{}{}:
+			defer func() { <-a.Preview.slot }()
+		case <-ctx.Done():
+			return
+		}
+		bitmap, err := thumbnails.ReadBitmap(ctx, a.Lib, id, previewHiResMaxSide)
+		a.Update(func() {
+			if ctx.Err() != nil {
+				return
+			}
+			a.Preview.HiResLoading = false
+			if err == nil && bitmap != nil && a.Preview.Open && a.Preview.Photo == photoIdx {
+				a.Preview.Image = bitmap
+				a.Preview.LoadedSide = previewHiResMaxSide
 			}
 		})
 	}()
@@ -59,5 +275,178 @@ func (a *Browser) ClosePreview() {
 		a.Preview.cancel()
 		a.Preview.cancel = nil
 	}
-	a.Preview.Open, a.Preview.Failed, a.Preview.Image = false, false, nil
+	if a.Preview.hiresCancel != nil {
+		a.Preview.hiresCancel()
+		a.Preview.hiresCancel = nil
+	}
+	if a.Preview.prefetchCancel != nil {
+		a.Preview.prefetchCancel()
+		a.Preview.prefetchCancel = nil
+	}
+	a.Preview.Open = false
+	a.Preview.Failed = false
+	a.Preview.Image = nil
+	a.Preview.Placeholder = nil
+	a.Preview.LoadedSide = 0
+	a.Preview.HiResLoading = false
+	a.ResetPreviewView()
+}
+
+// PreviewBitmap returns the full preview bitmap if ready, or the cached grid
+// thumbnail placeholder while full decoding is in flight.
+func (a *Browser) PreviewBitmap() *ui.Bitmap {
+	if a.Preview.Image != nil {
+		return a.Preview.Image
+	}
+	return a.Preview.Placeholder
+}
+
+// ResetPreviewView resets zoom and pan back to fit-to-window.
+func (a *Browser) ResetPreviewView() {
+	a.Preview.Zoom = PreviewMinZoom
+	a.Preview.PanX = 0
+	a.Preview.PanY = 0
+	a.Preview.Panning = false
+}
+
+func (a *Browser) previewSafeInsets() (top, bottom float32) {
+	top, bottom = a.Preview.TopInset, a.Preview.BottomInset
+	if top <= 0 {
+		top = previewStageMargin
+	}
+	if bottom <= 0 {
+		bottom = previewStageMargin
+	}
+	return top, bottom
+}
+
+// PreviewImageRect computes the stage-local destination rectangle for bmp at
+// the current zoom and pan inside a stage of size (stageW, stageH).
+func (a *Browser) PreviewImageRect(stageW, stageH float32, bmp *ui.Bitmap) ui.Rect {
+	if bmp == nil || stageW <= 0 || stageH <= 0 {
+		return ui.Rect{}
+	}
+	bw, bh := bmp.Size()
+	if bw <= 0 || bh <= 0 {
+		return ui.Rect{}
+	}
+	top, bottom := a.previewSafeInsets()
+	availW := max(float32(1), stageW-2*previewStageMargin)
+	availH := max(float32(1), stageH-top-bottom)
+	fit := min(availW/float32(bw), availH/float32(bh))
+	zoom := max(PreviewMinZoom, a.Preview.Zoom)
+	drawW := float32(bw) * fit * zoom
+	drawH := float32(bh) * fit * zoom
+	centerX := stageW / 2
+	centerY := top + availH/2
+	return ui.Rect{
+		X: centerX - drawW/2 + a.Preview.PanX,
+		Y: centerY - drawH/2 + a.Preview.PanY,
+		W: drawW,
+		H: drawH,
+	}
+}
+
+// ClampPreviewPan restricts pan offsets so the zoomed image never leaves empty
+// dead space while allowing top/bottom edges to clear the floating glass bars.
+func (a *Browser) ClampPreviewPan(stageW, stageH float32) {
+	if a.Preview.Zoom <= PreviewMinZoom+0.001 {
+		a.Preview.Zoom = PreviewMinZoom
+		a.Preview.PanX, a.Preview.PanY = 0, 0
+		return
+	}
+	bmp := a.PreviewBitmap()
+	if bmp == nil || stageW <= 0 || stageH <= 0 {
+		return
+	}
+	top, bottom := a.previewSafeInsets()
+	availH := max(float32(1), stageH-top-bottom)
+	r := a.PreviewImageRect(stageW, stageH, bmp)
+	maxX := max(float32(0), (r.W-stageW)/2)
+	maxY := max(float32(0), (r.H-availH)/2)
+	a.Preview.PanX = max(-maxX, min(maxX, a.Preview.PanX))
+	a.Preview.PanY = max(-maxY, min(maxY, a.Preview.PanY))
+}
+
+// ZoomPreviewAt scales the preview by factor around stage-local point (px, py).
+func (a *Browser) ZoomPreviewAt(factor, px, py, stageW, stageH float32) {
+	if factor <= 0 || a.PreviewBitmap() == nil {
+		return
+	}
+	oldZoom := max(PreviewMinZoom, a.Preview.Zoom)
+	newZoom := max(PreviewMinZoom, min(PreviewMaxZoom, oldZoom*factor))
+	if factor < 1 && newZoom < 1.02 {
+		newZoom = PreviewMinZoom
+	}
+	if newZoom == PreviewMinZoom {
+		a.ResetPreviewView()
+		return
+	}
+	top, bottom := a.previewSafeInsets()
+	availH := max(float32(1), stageH-top-bottom)
+	centerX := stageW / 2
+	centerY := top + availH/2
+	ratio := newZoom / oldZoom
+	cx := px - centerX
+	cy := py - centerY
+	a.Preview.PanX = cx - (cx-a.Preview.PanX)*ratio
+	a.Preview.PanY = cy - (cy-a.Preview.PanY)*ratio
+	a.Preview.Zoom = newZoom
+	a.ClampPreviewPan(stageW, stageH)
+	if newZoom > 1.5 {
+		a.ensureHiResPreview()
+	}
+}
+
+// TogglePreviewZoom toggles between fit-to-window (1x) and zoomed-in (2.5x)
+// anchored at stage-local point (px, py).
+func (a *Browser) TogglePreviewZoom(px, py, stageW, stageH float32) {
+	if a.PreviewBitmap() == nil {
+		return
+	}
+	if a.Preview.Zoom > PreviewMinZoom+0.05 {
+		a.ResetPreviewView()
+		return
+	}
+	a.ZoomPreviewAt(PreviewDoubleZoom, px, py, stageW, stageH)
+}
+
+// StepPreviewZoom zooms in or out around the center of the safe photo area.
+func (a *Browser) StepPreviewZoom(factor float32) {
+	w, h := a.Preview.StageW, a.Preview.StageH
+	top, bottom := a.previewSafeInsets()
+	centerY := top + max(float32(1), h-top-bottom)/2
+	a.ZoomPreviewAt(factor, w/2, centerY, w, h)
+}
+
+// StartPreviewPan begins a drag pan when zoomed in.
+func (a *Browser) StartPreviewPan(x, y float32) bool {
+	if a.Preview.Zoom <= PreviewMinZoom+0.001 || a.PreviewBitmap() == nil {
+		return false
+	}
+	a.Preview.Panning = true
+	a.Preview.panStartX, a.Preview.panStartY = x, y
+	a.Preview.panOrigX, a.Preview.panOrigY = a.Preview.PanX, a.Preview.PanY
+	return true
+}
+
+// MovePreviewPan updates pan offset during an active pointer drag.
+func (a *Browser) MovePreviewPan(x, y, stageW, stageH float32) {
+	if !a.Preview.Panning {
+		return
+	}
+	a.Preview.PanX = a.Preview.panOrigX + (x - a.Preview.panStartX)
+	a.Preview.PanY = a.Preview.panOrigY + (y - a.Preview.panStartY)
+	a.ClampPreviewPan(stageW, stageH)
+}
+
+// EndPreviewPan finishes or cancels an active pointer drag.
+func (a *Browser) EndPreviewPan(canceled bool) {
+	if !a.Preview.Panning {
+		return
+	}
+	if canceled {
+		a.Preview.PanX, a.Preview.PanY = a.Preview.panOrigX, a.Preview.panOrigY
+	}
+	a.Preview.Panning = false
 }

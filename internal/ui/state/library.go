@@ -11,6 +11,7 @@ import (
 
 func (a *Browser) SetLibrary(result server.Result) {
 	a.ClosePreview()
+	a.ResetPreviewCache()
 	a.Gallery.Drag = nil
 	a.Root, a.Warnings = result.Root, result.Warnings
 	a.Photos, a.ScanWaiting = nil, nil

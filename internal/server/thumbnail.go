@@ -70,6 +70,65 @@ func (l *Library) JPEGThumbnail(ctx context.Context, id string, maxSide int) (im
 	return thumbnail, nil
 }
 
+// DecodePreview decodes a preview image for id into an upright RGBA bitmap
+// bounded by maxSide using the platform's native image decoder when available.
+// A (nil, nil) result tells the caller to fall back to Go decoding via OpenPreview.
+func (l *Library) DecodePreview(ctx context.Context, id string, maxSide int) (*image.RGBA, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	root, photo, ok := l.previewPhoto(id)
+	if !ok {
+		return nil, os.ErrNotExist
+	}
+	var (
+		data []byte
+		err  error
+	)
+	if photo.Kind == "RAW" {
+		f, openErr := l.OpenPreview(ctx, id)
+		if openErr != nil {
+			return nil, openErr
+		}
+		data, err = readFileSized(f, 0)
+		f.Close()
+	} else {
+		f, openErr := source(root, photo)
+		if openErr != nil {
+			return nil, openErr
+		}
+		data, err = readFileSized(f, photo.Size)
+		f.Close()
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return platform.NativeDecodeRGBA(data, maxSide), ctx.Err()
+}
+
+func readFileSized(f *os.File, hint int64) ([]byte, error) {
+	if hint <= 0 {
+		if st, err := f.Stat(); err == nil && st.Size() > 0 {
+			hint = st.Size()
+		}
+	}
+	if hint > 0 && hint <= 256<<20 {
+		buf := make([]byte, hint)
+		n, err := io.ReadFull(f, buf)
+		if err == nil {
+			return buf, nil
+		}
+		if err == io.ErrUnexpectedEOF {
+			return buf[:n], nil
+		}
+		return nil, err
+	}
+	return io.ReadAll(f)
+}
+
 func decodeJPEGThumbnail(data []byte, maxSide int) image.Image {
 	config, err := jpeg.DecodeConfig(bytes.NewReader(data))
 	if err != nil || max(config.Width, config.Height) > maxSide {

@@ -57,17 +57,45 @@ type Marquee struct {
 	LastScroll     time.Time
 }
 
-// PreviewState holds the lightbox dialog state and image loading coordination.
+// PreviewState holds the lightbox dialog state, zoom/pan viewport, LRU cache,
+// and image loading coordination.
 type PreviewState struct {
-	Open   bool
-	Photo  int
-	At     int
-	Dir    int
-	Image  *ui.Bitmap
-	Failed bool
+	Open         bool
+	Photo        int
+	At           int
+	Dir          int
+	Image        *ui.Bitmap
+	Placeholder  *ui.Bitmap
+	Failed       bool
+	LoadedSide   int
+	HiResLoading bool
 
-	cancel context.CancelFunc
-	slot   chan struct{}
+	Zoom         float32
+	PanX, PanY   float32
+	Panning      bool
+	StageW       float32
+	StageH       float32
+	TopInset     float32
+	BottomInset  float32
+	DisplayScale float32
+
+	panStartX, panStartY float32
+	panOrigX, panOrigY   float32
+
+	cancel         context.CancelFunc
+	hiresCancel    context.CancelFunc
+	prefetchCancel context.CancelFunc
+	slot           chan struct{}
+	prefetchSlot   chan struct{}
+	cache          map[string]previewCacheItem
+	prefetching    map[string]bool
+	cacheClock     uint64
+}
+
+type previewCacheItem struct {
+	bitmap  *ui.Bitmap
+	maxSide int
+	used    uint64
 }
 
 // Browser holds the shared application state across all UI modules.
@@ -138,6 +166,12 @@ func New(ctx context.Context, lib *server.Library) *Browser {
 		Selected:  make(map[int]uint64),
 		Cursor:    -1,
 		Anchor:    -1,
-		Preview:   PreviewState{slot: make(chan struct{}, 1)},
+		Preview: PreviewState{
+			Zoom:         1,
+			slot:         make(chan struct{}, 2),
+			prefetchSlot: make(chan struct{}, 1),
+			cache:        make(map[string]previewCacheItem),
+			prefetching:  make(map[string]bool),
+		},
 	}
 }

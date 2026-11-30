@@ -24,8 +24,13 @@ type Palette struct {
 	CardShadow     ui.Color
 	CardHoverShd   ui.Color
 	CardInsetHi    ui.Color
-	PhotoBg        ui.Color
-	PillBg         ui.Color
+	PhotoBg         ui.Color
+	PreviewBg       ui.Color
+	PreviewChrome   ui.Color
+	PreviewScrim    ui.Color
+	PreviewShadow   ui.Color
+	PreviewPhotoShd ui.Color
+	PillBg          ui.Color
 	PillText       ui.Color
 	RawBg          ui.Color
 	RawText        ui.Color
@@ -96,8 +101,13 @@ func Apply(c *ui.Context, mode Mode) (*ui.Theme, Palette) {
 			CardShadow:     ui.RGBA(0, 0, 0, 0.28),
 			CardHoverShd:   ui.RGBA(0, 0, 0, 0.46),
 			CardInsetHi:    ui.RGBA(255, 255, 255, 0.06),
-			PhotoBg:        ui.Hex("#000000"),
-			PillBg:         ui.RGBA(255, 255, 255, 0.08),
+			PhotoBg:         ui.Hex("#000000"),
+			PreviewBg:       ui.Hex("#141416"),
+			PreviewChrome:   ui.Hex("#1F1F22"),
+			PreviewScrim:    ui.RGBA(0, 0, 0, 0.62),
+			PreviewShadow:   ui.RGBA(0, 0, 0, 0.60),
+			PreviewPhotoShd: ui.RGBA(0, 0, 0, 0.48),
+			PillBg:          ui.RGBA(255, 255, 255, 0.08),
 			PillText:       ui.Hex("#C7C7CC"),
 			RawBg:          ui.RGBA(255, 159, 10, 0.22),
 			RawText:        ui.Hex("#FFB340"),
@@ -150,8 +160,13 @@ func Apply(c *ui.Context, mode Mode) (*ui.Theme, Palette) {
 			CardShadow:     ui.RGBA(0, 0, 0, 0.05),
 			CardHoverShd:   ui.RGBA(0, 0, 0, 0.12),
 			CardInsetHi:    ui.RGBA(255, 255, 255, 0.85),
-			PhotoBg:        ui.Hex("#FFFFFF"),
-			PillBg:         ui.RGBA(0, 0, 0, 0.055),
+			PhotoBg:         ui.Hex("#FFFFFF"),
+			PreviewBg:       ui.Hex("#F2F2F5"),
+			PreviewChrome:   ui.Hex("#FBFBFD"),
+			PreviewScrim:    ui.RGBA(20, 22, 28, 0.28),
+			PreviewShadow:   ui.RGBA(0, 0, 0, 0.20),
+			PreviewPhotoShd: ui.RGBA(0, 0, 0, 0.14),
+			PillBg:          ui.RGBA(0, 0, 0, 0.055),
 			PillText:       ui.Hex("#525257"),
 			RawBg:          ui.RGBA(245, 158, 11, 0.16),
 			RawText:        ui.Hex("#B45309"),
