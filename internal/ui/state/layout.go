@@ -20,10 +20,14 @@ type Layout struct {
 }
 
 func (a *Browser) GalleryTopInset() float32 {
+	top := float32(galleryTopBase)
 	if len(a.Warnings) > 0 {
-		return galleryTopWithWarn
+		top = galleryTopWithWarn
 	}
-	return galleryTopBase
+	if a.Search.Mode == ContentSearch && a.Root != "" {
+		top += 36
+	}
+	return top
 }
 
 func (a *Browser) GridLayout(width, topInset float32) Layout {

@@ -223,6 +223,7 @@ func (l *Library) ScanWithUpdates(ctx context.Context, root string, progress fun
 
 	l.mu.Lock()
 	l.root = root
+	l.photoSource = PhotoSource{Root: root, ID: scope, Complete: complete}
 	l.photos = make(map[string]Photo, len(result.Photos))
 	for _, p := range result.Photos {
 		l.photos[p.ID] = p

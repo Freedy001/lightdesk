@@ -12,6 +12,7 @@ import (
 // LoadUserData loads saved appearance mode and recent source history from dir.
 func (a *Browser) LoadUserData(dir string) error {
 	a.themeFile = filepath.Join(dir, "appearance")
+	a.Search.settingsFile = filepath.Join(dir, "search-models.json")
 	var themeErr, historyErr error
 	a.Theme, themeErr = theme.ReadMode(a.themeFile)
 	a.History, historyErr = usersettings.ReadSourceHistory(filepath.Join(dir, "source-history.json"))

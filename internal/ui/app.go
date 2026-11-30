@@ -38,6 +38,7 @@ func Run(lib *server.Library) error {
 		})
 		app.Update = app.Window.Update
 		app.Window.OnClosed(cancel)
+		app.StartPhotoSearch()
 		app.RestoreSource()
 		app.Jobs.Go(func() {
 			cutoff := time.Now().AddDate(0, 0, -server.CacheRetentionDays)
@@ -49,5 +50,6 @@ func Run(lib *server.Library) error {
 	err := mygo.App.Run()
 	cancel()
 	app.Jobs.Wait()
+	app.ClosePhotoSearch()
 	return err
 }

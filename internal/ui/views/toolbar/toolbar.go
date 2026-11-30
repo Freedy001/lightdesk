@@ -17,6 +17,9 @@ func View(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette) {
 		header(a, c, t, p)
 		ui.Column(c).FillWidth().Gap(4).Padding(0, 0, 4, 0).PassThrough().Children(func() {
 			filterBar(a, c, t, p)
+			if a.Search.Mode == state.ContentSearch && a.Root != "" {
+				contentIndexBar(a, c, t, p)
+			}
 			selectionBar(a, c, t, p)
 		})
 		if len(a.Warnings) > 0 {

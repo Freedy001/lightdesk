@@ -46,6 +46,20 @@ func Empty(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, topIns
 					ui.Icon(c, icons.Folder).FontSize(14).TextColor(p.GlassText)
 					ui.Text(c, "打开照片文件夹").FontSize(13).FontWeight(600).TextColor(p.GlassText).SingleLine()
 				})
+			case a.Search.Mode == state.ContentSearch && a.Search.Offline:
+				ui.Text(c, "照片来源已断开").FontSize(18).FontWeight(600)
+			case a.Search.Mode == state.ContentSearch && a.Search.Submitted != "":
+				switch a.Search.Phase {
+				case state.SearchRecalling:
+					ui.Text(c, "正在查找照片…").FontSize(18).FontWeight(600)
+					ui.Spinner(c).Size(18, 18)
+				case state.SearchEmpty, state.SearchComplete:
+					ui.Text(c, "当前筛选下没有已建库照片").FontSize(18).FontWeight(600)
+				case state.SearchError:
+					ui.Text(c, "内容搜索未完成").FontSize(18).FontWeight(600)
+				default:
+					ui.Text(c, "输入描述并搜索").FontSize(18).FontWeight(600)
+				}
 			case len(a.Photos) == 0 || folder != "" && a.Folders.Counts[folder] == 0:
 				ui.Text(c, "这个文件夹中没有照片").FontSize(18).FontWeight(600)
 				ui.Text(c, "支持 JPEG、PNG、GIF、WebP、BMP、TIFF、HEIC、ARW 和 DNG。").

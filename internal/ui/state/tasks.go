@@ -53,6 +53,10 @@ func (a *Browser) Scan(root string) {
 		a.PickFolder(true, nil)
 		return
 	}
+	if a.Task != "" || a.Picking {
+		return
+	}
+	a.suspendSearchForScan()
 	var pending struct {
 		sync.Mutex
 		photos      []server.Photo
@@ -103,6 +107,7 @@ func (a *Browser) Scan(root string) {
 			}
 		}, publish)
 		return func() {
+			defer a.finishSearchScan()
 			a.ScanTotal = 0
 			if err != nil {
 				if rollback != nil {

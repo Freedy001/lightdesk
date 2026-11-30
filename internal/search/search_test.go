@@ -1,0 +1,270 @@
+package search
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"image"
+	"image/color"
+	"image/png"
+	"math"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+
+	"lightdesk/internal/server"
+)
+
+type fixtureModel struct {
+	version string
+	images  int
+	batches []int
+	rankErr error
+}
+
+func (f *fixtureModel) IndexVersion() string { return f.version }
+
+func (f *fixtureModel) Embed(_ context.Context, query string, pixels []byte) ([]float32, error) {
+	values := make([]float32, Dimensions)
+	if query != "" {
+		values[0] = 1
+		return values, nil
+	}
+	f.images++
+	brightness, err := grayJPEG(pixels)
+	values[0], values[1] = float32(brightness), float32(math.Sqrt(1-brightness*brightness))
+	return values, err
+}
+
+func (f *fixtureModel) Rerank(_ context.Context, _ string, photos [][]byte) ([]float64, error) {
+	f.batches = append(f.batches, len(photos))
+	if f.rankErr != nil {
+		return nil, f.rankErr
+	}
+	scores := make([]float64, len(photos))
+	for i, photo := range photos {
+		brightness, err := grayJPEG(photo)
+		if err != nil {
+			return nil, err
+		}
+		scores[i] = 1 - brightness
+	}
+	return scores, nil
+}
+
+func grayJPEG(pixels []byte) (float64, error) {
+	img, kind, err := image.Decode(bytes.NewReader(pixels))
+	if err != nil {
+		return 0, err
+	}
+	if kind != "jpeg" {
+		return 0, fmt.Errorf("received %s rather than JPEG", kind)
+	}
+	r, _, _, _ := img.At(0, 0).RGBA()
+	return float64(r) / 65535, nil
+}
+
+func photosFixture(t *testing.T, count int) (*server.Library, *Service, string) {
+	t.Helper()
+	root, cache := t.TempDir(), t.TempDir()
+	for i := range count {
+		writePhoto(t, filepath.Join(root, fmt.Sprintf("photo-%02d.png", i)), uint8(10+7*i))
+	}
+	lib := server.New(cache)
+	scanPhotos(t, lib, root)
+	return lib, New(lib), root
+}
+
+func writePhoto(t *testing.T, path string, gray uint8) {
+	t.Helper()
+	pixels := image.NewGray(image.Rect(0, 0, 24, 16))
+	for y := range pixels.Bounds().Dy() {
+		for x := range pixels.Bounds().Dx() {
+			pixels.SetGray(x, y, color.Gray{Y: gray})
+		}
+	}
+	var data bytes.Buffer
+	if err := png.Encode(&data, pixels); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func scanPhotos(t *testing.T, lib *server.Library, root string) {
+	t.Helper()
+	if _, err := lib.Scan(t.Context(), root, func(server.Progress) {}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestContentSearchStagesAndScope(t *testing.T) {
+	lib, service, _ := photosFixture(t, 25)
+	model := &fixtureModel{version: "test-1"}
+	var status IndexStatus
+	if err := service.SyncIndex(t.Context(), model, IndexOptions{Enable: true}, func(change IndexStatus) { status = change }); err != nil {
+		t.Fatal(err)
+	}
+	if status.Ready != 25 || model.images != 25 {
+		t.Fatalf("status %+v, %d images sent to embedding", status, model.images)
+	}
+	for _, name := range []string{"index.sqlite3", "vectors.sqlite3"} {
+		if _, err := os.Stat(filepath.Join(lib.CacheDir(), name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := lib.PruneCache(t.Context(), time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	scope, photos := lib.SearchSnapshot()
+	var events []Update
+	req := Request{Source: scope, Query: "穿红衣服的人", Eligible: photos}
+	if err := service.Search(t.Context(), model, req, func(event Update) { events = append(events, event) }); err != nil {
+		t.Fatal(err)
+	}
+	first, last := events[0], events[len(events)-1]
+	if first.Stage != Recalled || len(first.Photos) != 20 || first.Photos[0].Name != "photo-24.png" {
+		t.Fatalf("unexpected coarse order: %+v", first)
+	}
+	if last.Stage != Ranked || last.Photos[0].Name != "photo-05.png" || !slices.Equal(model.batches, []int{4, 4, 4, 4, 4}) {
+		t.Fatalf("unexpected rerank head %s and batches %v", last.Photos[0].Name, model.batches)
+	}
+
+	// Restrict recall before selecting top K, then simulate a failed rerank.
+	model.rankErr = errors.New("test reranker unavailable")
+	events = nil
+	req.Eligible = slices.Clone(photos[:3])
+	if err := service.Search(t.Context(), model, req, func(event Update) { events = append(events, event) }); !errors.Is(err, model.rankErr) {
+		t.Fatalf("unexpected rerank error: %v", err)
+	}
+	if len(events) != 1 || events[0].Stage != Recalled || len(events[0].Photos) != len(req.Eligible) {
+		t.Fatalf("coarse results not available after rerank failure: %+v", events)
+	}
+	for _, hit := range events[0].Photos {
+		if !slices.ContainsFunc(req.Eligible, func(p server.Photo) bool { return p.ID == hit.ID }) {
+			t.Fatalf("result outside eligible scope: %s", hit.Name)
+		}
+	}
+}
+
+func TestIndexResumeAndInvalidation(t *testing.T) {
+	lib, service, root := photosFixture(t, 3)
+	model := &fixtureModel{version: "test-1"}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	err := service.SyncIndex(ctx, model, IndexOptions{Enable: true}, func(status IndexStatus) {
+		if status.Ready == 1 {
+			cancel()
+		}
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("pausing build: %v", err)
+	}
+	var status IndexStatus
+	syncIndex := func(options IndexOptions) {
+		t.Helper()
+		if err := service.SyncIndex(t.Context(), model, options, func(change IndexStatus) { status = change }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	syncIndex(IndexOptions{})
+	if status.Ready != 3 || model.images != 3 {
+		t.Fatalf("resume rebuilt existing rows: %+v, %d embeds", status, model.images)
+	}
+
+	writePhoto(t, filepath.Join(root, "photo-01.png"), 200)
+	past := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(filepath.Join(root, "photo-01.png"), past, past); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(root, "photo-02.png")); err != nil {
+		t.Fatal(err)
+	}
+	broken := filepath.Join(root, "broken.jpg")
+	if err := os.WriteFile(broken, []byte("broken image"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	scanPhotos(t, lib, root)
+	syncIndex(IndexOptions{})
+	if status.Ready != 2 || status.Failed != 1 || model.images != 4 {
+		t.Fatalf("incremental sync: %+v, %d embeds", status, model.images)
+	}
+	syncIndex(IndexOptions{Retry: true})
+	if status.Failed != 1 {
+		t.Fatalf("failed photo not recorded on retry: %+v", status)
+	}
+
+	model.version = "test-2"
+	syncIndex(IndexOptions{})
+	db, err := service.openIndex(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var obsolete int
+	err = db.QueryRow("SELECT COUNT(*) FROM photo_vectors WHERE version<>? OR path=?", model.version, "photo-02.png").Scan(&obsolete)
+	db.Close()
+	if err != nil || obsolete != 0 || model.images != 6 {
+		t.Fatalf("version cleanup: %d obsolete, %d embeds, %v", obsolete, model.images, err)
+	}
+
+	if err := os.Remove(filepath.Join(lib.CacheDir(), "vectors.sqlite3")); err != nil {
+		t.Fatal(err)
+	}
+	scope, photos := lib.SearchSnapshot()
+	err = service.Search(t.Context(), model, Request{Source: scope, Query: "照片", Eligible: photos}, func(Update) {})
+	if !errors.Is(err, ErrIndexRequired) {
+		t.Fatalf("missing vector database returned %v", err)
+	}
+	syncIndex(IndexOptions{Inspect: true})
+	if status.Enabled || status.Ready != 0 {
+		t.Fatalf("missing vector file should require setup: %+v", status)
+	}
+}
+
+func TestIndexDoesNotDeleteOnSourceDisconnect(t *testing.T) {
+	lib, service, root := photosFixture(t, 2)
+	model := &fixtureModel{version: "test"}
+	if err := service.SyncIndex(t.Context(), model, IndexOptions{Enable: true}, func(IndexStatus) {}); err != nil {
+		t.Fatal(err)
+	}
+	unmounted := filepath.Join(t.TempDir(), "unmounted")
+	if err := os.Rename(root, unmounted); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.SyncIndex(t.Context(), model, IndexOptions{}, func(IndexStatus) {}); !errors.Is(err, server.ErrPhotoSourceUnavailable) {
+		t.Fatalf("missing source returned %v", err)
+	}
+	if err := os.Rename(unmounted, root); err != nil {
+		t.Fatal(err)
+	}
+	scanPhotos(t, lib, root)
+	if err := service.SyncIndex(t.Context(), model, IndexOptions{}, func(IndexStatus) {}); err != nil {
+		t.Fatal(err)
+	}
+	if model.images != 2 {
+		t.Fatalf("reconnecting recomputed indexed photos: %d embeds", model.images)
+	}
+}
+
+func TestUnitVectorValidation(t *testing.T) {
+	v := make([]float32, Dimensions)
+	if _, err := unitVector(v[:1]); err == nil {
+		t.Fatal("short vector accepted")
+	}
+	if _, err := unitVector(v); err == nil {
+		t.Fatal("zero vector accepted")
+	}
+	v[0] = float32(math.Inf(1))
+	if _, err := unitVector(v); err == nil {
+		t.Fatal("infinite vector accepted")
+	}
+	v[0], v[1] = 3, 4
+	normalized, err := unitVector(v)
+	if err != nil || normalized[0] != 0.6 || normalized[1] != 0.8 {
+		t.Fatalf("normalization failed: %v %v", normalized[:2], err)
+	}
+}

@@ -49,6 +49,9 @@ func header(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette) {
 			}
 		})
 
+		ui.Segmented(c, &a.Search.Mode, "按文件名", "按内容").
+			Label("照片搜索方式").Shrink(0).OnChange(a.ChangeSearchMode)
+
 		// Liquid Glass Light / Dark appearance switcher
 		themeSwitcher(a, c, t, p)
 

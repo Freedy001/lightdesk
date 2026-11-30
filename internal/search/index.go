@@ -1,0 +1,433 @@
+package search
+
+import (
+	"cmp"
+	"container/heap"
+	"context"
+	"database/sql"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"math"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"lightdesk/internal/server"
+
+	_ "modernc.org/sqlite"
+)
+
+const (
+	Dimensions = 2048
+	vectorSize = Dimensions * 4
+	indexBatch = 8
+	topK       = 20
+)
+
+var ErrIndexRequired = errors.New("需要建立照片索引")
+
+const schema = `
+CREATE TABLE IF NOT EXISTS search_sources (
+	source TEXT PRIMARY KEY
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS photo_vectors (
+	source TEXT NOT NULL,
+	version TEXT NOT NULL,
+	path TEXT NOT NULL,
+	size INTEGER NOT NULL,
+	modified INTEGER NOT NULL,
+	vector BLOB,
+	failure TEXT NOT NULL DEFAULT '',
+	PRIMARY KEY (source, version, path),
+	CHECK ((vector IS NOT NULL AND length(vector) = 8192 AND failure = '') OR
+	       (vector IS NULL AND failure <> ''))
+) WITHOUT ROWID;
+`
+
+type IndexStatus struct {
+	Enabled              bool
+	Ready, Failed, Total int
+}
+
+type IndexOptions struct {
+	Enable, Retry, Inspect bool
+}
+
+type storedPhoto struct {
+	photo   server.Photo
+	vector  []byte
+	failure string
+}
+
+func (s *Service) openIndex(ctx context.Context) (*sql.DB, error) {
+	cache := s.lib.CacheDir()
+	if cache == "" {
+		return nil, errors.New("无法访问照片缓存目录")
+	}
+	if err := os.MkdirAll(cache, 0700); err != nil {
+		return nil, err
+	}
+	path, err := filepath.Abs(filepath.Join(cache, "vectors.sqlite3"))
+	if err != nil {
+		return nil, err
+	}
+	name := url.URL{Scheme: "file", Path: filepath.ToSlash(path), RawQuery: "_pragma=busy_timeout%282000%29"}
+	db, err := sql.Open("sqlite", name.String())
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	if _, err := db.ExecContext(ctx, "PRAGMA journal_mode=WAL;"+schema); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return db, nil
+}
+
+// SyncIndex reconciles the latest directory scan and commits completed photos in batches.
+func (s *Service) SyncIndex(ctx context.Context, model Backend, options IndexOptions, report func(IndexStatus)) error {
+	if err := take(ctx, s.indexLane); err != nil {
+		return err
+	}
+	defer give(s.indexLane)
+	scope, photos := s.lib.SearchSnapshot()
+	if !scope.Available() {
+		return server.ErrPhotoSourceUnavailable
+	}
+	db, err := s.openIndex(ctx)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	if options.Enable {
+		if _, err := db.ExecContext(ctx, "INSERT OR IGNORE INTO search_sources VALUES (?)", scope.ID); err != nil {
+			return err
+		}
+	}
+	version := model.IndexVersion()
+	if options.Retry {
+		if _, err := db.ExecContext(ctx, "DELETE FROM photo_vectors WHERE source=? AND version=? AND failure<>''", scope.ID, version); err != nil {
+			return err
+		}
+	}
+	status, pending, missing, err := readIndexState(ctx, db, scope, photos, version)
+	if err != nil {
+		return err
+	}
+	report(status)
+	if options.Inspect || !status.Enabled {
+		return nil
+	}
+	if scope.Complete && len(missing) > 0 {
+		if !scope.Available() {
+			return server.ErrPhotoSourceUnavailable
+		}
+		if err := deleteMissing(ctx, db, scope.ID, missing); err != nil {
+			return err
+		}
+	}
+
+	batch := make([]storedPhoto, 0, indexBatch)
+	for _, photo := range pending {
+		if err := s.waitForSearch(ctx); err != nil {
+			return err
+		}
+		row, err := s.encodePhoto(ctx, scope, photo, model)
+		if err != nil {
+			return err
+		}
+		if row.photo.ID == "" {
+			continue
+		}
+		batch = append(batch, row)
+		if len(batch) == indexBatch || status.Ready == 0 {
+			if err := s.commitPhotos(ctx, db, scope, version, batch, &status); err != nil {
+				return err
+			}
+			batch = batch[:0]
+			report(status)
+		}
+	}
+	if err := s.commitPhotos(ctx, db, scope, version, batch, &status); err != nil {
+		return err
+	}
+	report(status)
+	if status.Ready+status.Failed < status.Total {
+		return errors.New("部分照片已变化，请重新扫描来源")
+	}
+	if scope.Complete {
+		_, err = db.ExecContext(ctx, "DELETE FROM photo_vectors WHERE source=? AND version<>?", scope.ID, version)
+	}
+	return err
+}
+
+func isIndexedSource(ctx context.Context, db *sql.DB, scopeID string) (bool, error) {
+	var enabled bool
+	err := db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM search_sources WHERE source=?)", scopeID).Scan(&enabled)
+	return enabled, err
+}
+
+func readIndexState(ctx context.Context, db *sql.DB, scope server.PhotoSource, photos []server.Photo, version string) (IndexStatus, []server.Photo, []string, error) {
+	enabled, err := isIndexedSource(ctx, db, scope.ID)
+	status := IndexStatus{Enabled: enabled, Total: len(photos)}
+	if err != nil || !enabled {
+		return status, nil, nil, err
+	}
+	byPath := make(map[string]server.Photo, len(photos))
+	for _, photo := range photos {
+		byPath[photo.RelativePath()] = photo
+	}
+	valid := make(map[string]bool, len(photos))
+	missing := make(map[string]bool)
+	rows, err := db.QueryContext(ctx, "SELECT version, path, size, modified, failure FROM photo_vectors WHERE source=?", scope.ID)
+	if err != nil {
+		return status, nil, nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var storedVersion, path, failure string
+		var size, modified int64
+		if err := rows.Scan(&storedVersion, &path, &size, &modified, &failure); err != nil {
+			return status, nil, nil, err
+		}
+		photo, ok := byPath[path]
+		if !ok {
+			missing[path] = true
+			continue
+		}
+		if storedVersion != version || size != photo.Size || modified != photo.Modified {
+			continue
+		}
+		valid[path] = true
+		if failure == "" {
+			status.Ready++
+		} else {
+			status.Failed++
+		}
+	}
+	var pending []server.Photo
+	for _, photo := range photos {
+		if !valid[photo.RelativePath()] {
+			pending = append(pending, photo)
+		}
+	}
+	var removed []string
+	for path := range missing {
+		removed = append(removed, path)
+	}
+	return status, pending, removed, rows.Err()
+}
+
+func deleteMissing(ctx context.Context, db *sql.DB, source string, paths []string) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, path := range paths {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM photo_vectors WHERE source=? AND path=?", source, path); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *Service) encodePhoto(ctx context.Context, scope server.PhotoSource, photo server.Photo, model Backend) (storedPhoto, error) {
+	input, err := s.lib.SearchJPEG(ctx, scope, photo, embeddingSide)
+	if ctx.Err() != nil {
+		return storedPhoto{}, ctx.Err()
+	}
+	if err != nil {
+		if !scope.Available() {
+			return storedPhoto{}, server.ErrPhotoSourceUnavailable
+		}
+		if s.lib.ValidateSearchPhoto(scope, photo) != nil {
+			return storedPhoto{}, nil
+		}
+		return storedPhoto{photo: photo, failure: err.Error()}, nil
+	}
+	if err := s.waitForSearch(ctx); err != nil {
+		return storedPhoto{}, err
+	}
+	values, err := model.Embed(ctx, "", input)
+	if err != nil {
+		return storedPhoto{}, err
+	}
+	vector, err := unitVector(values)
+	if err != nil {
+		return storedPhoto{}, err
+	}
+	blob := make([]byte, vectorSize)
+	for i, value := range vector {
+		binary.LittleEndian.PutUint32(blob[4*i:], math.Float32bits(value))
+	}
+	return storedPhoto{photo: photo, vector: blob}, nil
+}
+
+func (s *Service) commitPhotos(ctx context.Context, db *sql.DB, scope server.PhotoSource, version string, batch []storedPhoto, status *IndexStatus) error {
+	if len(batch) == 0 {
+		return ctx.Err()
+	}
+	if !scope.Available() {
+		return server.ErrPhotoSourceUnavailable
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, row := range batch {
+		photo := row.photo
+		if s.lib.ValidateSearchPhoto(scope, photo) != nil {
+			continue
+		}
+		var vector any
+		if row.vector != nil {
+			vector = row.vector
+		}
+		_, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO photo_vectors
+			(source,version,path,size,modified,vector,failure) VALUES (?,?,?,?,?,?,?)`,
+			scope.ID, version, photo.RelativePath(), photo.Size, photo.Modified, vector, row.failure)
+		if err != nil {
+			return err
+		}
+		if row.failure == "" {
+			status.Ready++
+		} else {
+			status.Failed++
+		}
+	}
+	return tx.Commit()
+}
+
+func unitVector(values []float32) ([]float32, error) {
+	if len(values) != Dimensions {
+		return nil, fmt.Errorf("模型返回 %d 维向量，需要 %d 维", len(values), Dimensions)
+	}
+	var norm float64
+	for _, value := range values {
+		norm += float64(value) * float64(value)
+	}
+	if norm == 0 || math.IsNaN(norm) || math.IsInf(norm, 0) {
+		return nil, errors.New("模型返回无效向量")
+	}
+	unit := make([]float32, Dimensions)
+	norm = math.Sqrt(norm)
+	for i, value := range values {
+		unit[i] = float32(float64(value) / norm)
+	}
+	return unit, nil
+}
+
+type candidate struct {
+	photo server.Photo
+	score float64
+}
+
+func compareCandidates(a, b candidate) int {
+	if order := cmp.Compare(b.score, a.score); order != 0 {
+		return order
+	}
+	return cmp.Compare(a.photo.RelativePath(), b.photo.RelativePath())
+}
+
+type candidateHeap []candidate
+
+func (h candidateHeap) Len() int           { return len(h) }
+func (h candidateHeap) Less(i, j int) bool { return compareCandidates(h[i], h[j]) > 0 }
+func (h candidateHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+func (h *candidateHeap) Push(value any)    { *h = append(*h, value.(candidate)) }
+func (h *candidateHeap) Pop() any {
+	last := len(*h) - 1
+	value := (*h)[last]
+	*h = (*h)[:last]
+	return value
+}
+
+func (s *Service) recall(ctx context.Context, scope server.PhotoSource, version string, photos []server.Photo, query []float32) ([]server.Photo, error) {
+	db, err := s.openIndex(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	enabled, err := isIndexedSource(ctx, db, scope.ID)
+	if err != nil {
+		return nil, err
+	}
+	if !enabled {
+		return nil, ErrIndexRequired
+	}
+	byPath := make(map[string]server.Photo, len(photos))
+	paths := make([]string, 0, len(photos))
+	for _, photo := range photos {
+		path := photo.RelativePath()
+		if _, exists := byPath[path]; !exists {
+			paths = append(paths, path)
+		}
+		byPath[path] = photo
+	}
+	slices.Sort(paths)
+	var best candidateHeap
+	for chunk := range slices.Chunk(paths, 256) {
+		args := make([]any, 0, len(chunk)+2)
+		args = append(args, scope.ID, version)
+		for _, path := range chunk {
+			args = append(args, path)
+		}
+		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
+		rows, err := db.QueryContext(ctx, `SELECT path,size,modified,vector FROM photo_vectors
+			WHERE source=? AND version=? AND vector IS NOT NULL AND path IN (`+placeholders+")", args...)
+		if err != nil {
+			return nil, err
+		}
+		err = scoreRows(rows, byPath, query, &best)
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	slices.SortFunc(best, compareCandidates)
+	out := make([]server.Photo, 0, len(best))
+	for _, hit := range best {
+		if s.lib.ValidateSearchPhoto(scope, hit.photo) == nil {
+			out = append(out, hit.photo)
+		}
+	}
+	if !scope.Available() {
+		return nil, server.ErrPhotoSourceUnavailable
+	}
+	return out, ctx.Err()
+}
+
+func scoreRows(rows *sql.Rows, photos map[string]server.Photo, query []float32, best *candidateHeap) error {
+	for rows.Next() {
+		var path string
+		var size, modified int64
+		var vector sql.RawBytes
+		if err := rows.Scan(&path, &size, &modified, &vector); err != nil {
+			return err
+		}
+		photo := photos[path]
+		if len(vector) != vectorSize || size != photo.Size || modified != photo.Modified {
+			continue
+		}
+		var score float64
+		for i, value := range query {
+			score += float64(value) * float64(math.Float32frombits(binary.LittleEndian.Uint32(vector[i*4:])))
+		}
+		if math.IsNaN(score) || math.IsInf(score, 0) {
+			continue
+		}
+		hit := candidate{photo: photo, score: score}
+		if len(*best) < topK {
+			heap.Push(best, hit)
+		} else if compareCandidates(hit, (*best)[0]) < 0 {
+			(*best)[0] = hit
+			heap.Fix(best, 0)
+		}
+	}
+	return rows.Err()
+}

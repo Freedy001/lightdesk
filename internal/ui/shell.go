@@ -21,6 +21,7 @@ func rootView(a *state.Browser) func(*ui.Context) {
 			a.ScanWaiting = nil
 			a.AppendScanPhotos(photos)
 		}
+		a.FlushSearchResults()
 		t, p := theme.Apply(c, a.Theme)
 		vibrant := c.Vibrancy()
 		if vibrant {
@@ -35,7 +36,10 @@ func rootView(a *state.Browser) func(*ui.Context) {
 			mainStage(a, c, t, p)
 		})
 
-		if !a.Preview.Open && !a.ResultsOpen && !c.FocusTakesText() {
+		if !a.Preview.Open && !a.ResultsOpen && !a.Search.DetailsOpen {
+			c.OnWindowShortcut(ui.Cmd, ui.KeyF, func() { a.Search.Field.SelectAll(c) })
+		}
+		if !a.Preview.Open && !a.ResultsOpen && !a.Search.DetailsOpen && !c.FocusTakesText() {
 			for _, mods := range []ui.Modifiers{ui.Super, ui.Ctrl} {
 				c.OnWindowShortcut(mods, ui.KeyA, a.SelectAll)
 				c.OnWindowShortcut(mods, ui.KeyC, a.CopySelected)
@@ -46,6 +50,7 @@ func rootView(a *state.Browser) func(*ui.Context) {
 		}
 		preview.Dialog(a, c, t, p)
 		results.Dialog(a, c, t, p)
+		results.SearchDialog(a, c, t, p)
 	}
 }
 

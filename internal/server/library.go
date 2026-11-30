@@ -61,6 +61,7 @@ type Library struct {
 	mu            sync.RWMutex
 	photos        map[string]Photo
 	root, cache   string
+	photoSource   PhotoSource
 	staged        map[string]Photo
 	stagedRoot    string
 	previewSlots  chan struct{}

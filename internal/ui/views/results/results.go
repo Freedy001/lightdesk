@@ -8,6 +8,37 @@ import (
 	"lightdesk/internal/ui/theme"
 )
 
+func glassDialog(c *ui.Context, open *bool, width float32, label string, p theme.Palette, onDismiss func(), body func()) {
+	if !*open {
+		return
+	}
+	sheetTint := ui.RGBA(255, 255, 255, 0.56)
+	if p.Dark {
+		sheetTint = ui.RGBA(34, 34, 38, 0.56)
+	}
+	dlg := ui.DialogBase(c, open, func(back, panel ui.Element) {
+		back.Material(glass.Blur{Radius: 16}).Background(p.PreviewScrim)
+
+		entered := ui.Local(panel, "dlg-entered", func() bool { return false })
+		pose := ui.Pose{}
+		if !*entered {
+			pose, *entered = ui.Pose{Scale: 0.96, Fade: 1}, true
+			c.Invalidate()
+		}
+		panel.Width(width).Padding(22, 24).Radius(24).Clip().
+			Material(glass.Glass{Tint: sheetTint, Clarity: 0.14}).
+			Border(1, p.CardHoverBdr).
+			Shadow(0, 22, 56, 0, p.PreviewShadow).
+			InsetShadow(0, 1, 0, 0, p.CardInsetHi).
+			AnimatePose(pose, ui.Snappy).
+			Label(label)
+		body()
+	})
+	if dlg.Dismissed() && onDismiss != nil {
+		onDismiss()
+	}
+}
+
 func Dialog(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette) {
 	ui.Modal(c, &a.ResultsOpen, func() {
 		ui.Column(c).Width(490).Gap(14).Children(func() {
