@@ -24,6 +24,13 @@ func View(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, topInse
 	// 框选拖到边缘时先自动滚动，再用更新后的偏移计算本帧的卡片范围。
 	scrollMarquee(a, c, layout)
 	y := min(g.Scroll.Y, max(0, layout.Content-h))
+	if y > g.LastScrollY+1 {
+		g.ScrollDir = 1
+		g.LastScrollY = y
+	} else if y < g.LastScrollY-1 {
+		g.ScrollDir = -1
+		g.LastScrollY = y
+	}
 	count := a.GalleryCount()
 	// 把视口上下边换算成行号，再乘以列数得到索引区间 [start, end)。
 	// end 计入视口底边所在的整行，ready 则是已有照片数据的上界。
@@ -32,6 +39,11 @@ func View(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, topInse
 	end := min(count, max(0, int((y+h-topInset)/stride)+1)*layout.Cols)
 	ready := min(len(a.Filtered), end)
 
+	// 在构建卡片前提交已完成的解码结果并派发视口与预取任务，让本帧立刻显示就绪缩略图。
+	if start < ready {
+		a.RequestGalleryThumbnails(start, ready, layout)
+	}
+
 	// 滚动区铺满主区域，滚动条的上下端给悬浮栏留出空间。
 	view := ui.Scroll(c.Key("gallery")).Absolute().Fill().
 		ScrollbarInsets(topInset, 2, state.GalleryBottomInset, 0).
@@ -39,6 +51,9 @@ func View(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, topInse
 		Role(ui.RoleList).Label("照片网格").Multiselectable(true)
 	view.HandleInput(func(ev ui.InputEvent) bool { return pointer(a, layout, ev) })
 	view.DrawOver(func(painter *ui.Painter, r ui.Rect) {
+		if scale := painter.Scale(); scale > 0 {
+			g.DisplayScale = scale
+		}
 		// 用布局后的实际宽高校准视口。尺寸或滚动偏移有变化时重新计算可见范围。
 		if g.Width != r.W || g.Height != r.H || g.Scroll.Y != y {
 			g.Width, g.Height = r.W, r.H
@@ -71,10 +86,6 @@ func View(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, topInse
 			}
 		})
 	})
-	// 只为视口内已有数据的照片请求缩略图。ready 只表示照片数据已到达。
-	if start < ready {
-		a.RequestThumbnails(a.Filtered[start:ready])
-	}
 }
 
 func pointer(a *state.Browser, layout state.Layout, ev ui.InputEvent) bool {

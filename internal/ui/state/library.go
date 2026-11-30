@@ -27,6 +27,8 @@ func (a *Browser) SetLibrary(result server.Result) {
 	a.Filtered = a.Filtered[:0]
 	a.Cursor, a.Anchor = -1, -1
 	a.Gallery.Scroll.Y = 0
+	a.Gallery.LastScrollY = 0
+	a.Gallery.ScrollDir = 0
 	a.Thumbnails.Reset(a.Ctx)
 	a.AppendScanPhotos(result.Photos)
 }
@@ -64,6 +66,8 @@ func (a *Browser) ApplyFilters() {
 	slices.SortFunc(a.Filtered, a.compareFiltered)
 	a.Cursor, a.Anchor = -1, -1
 	a.Gallery.Scroll.Y = 0
+	a.Gallery.LastScrollY = 0
+	a.Gallery.ScrollDir = 0
 }
 
 func (a *Browser) AppendScanPhotos(photos []server.Photo) {

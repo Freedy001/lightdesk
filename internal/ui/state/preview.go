@@ -2,6 +2,7 @@ package state
 
 import (
 	"context"
+	"runtime"
 
 	"github.com/egoist/mygo/ui"
 	"lightdesk/internal/server"
@@ -20,20 +21,93 @@ const (
 	previewStageMargin float32 = 16
 )
 
+// ThumbnailTargetSide selects a discrete longest-edge resolution matching the
+// rendered card pixel size so mygo skips main-thread CPU halving while keeping
+// Retina thumbnails sharp and RAM usage compact.
+func ThumbnailTargetSide(cardWidth, displayScale float32) int {
+	if displayScale <= 0 {
+		displayScale = 2
+	}
+	need := int(max(cardWidth-14, 64) * displayScale)
+	switch {
+	case need <= 192:
+		return 192
+	case need <= 256:
+		return 256
+	case need <= 384:
+		return 384
+	default:
+		return server.GridThumbnailCacheSide
+	}
+}
+
+func (a *Browser) thumbnailWorkers() int {
+	cpus := runtime.NumCPU()
+	if a.Task == "扫描照片" {
+		return min(4, max(2, cpus/2))
+	}
+	return min(8, max(4, cpus))
+}
+
 // RequestThumbnails queues background thumbnail loads for the visible filtered photo indices.
 func (a *Browser) RequestThumbnails(visible []int) {
-	if a.Preview.Open {
+	if a.Preview.Open || len(visible) == 0 {
 		return
-	}
-	workers := 2
-	if a.Task == "扫描照片" {
-		workers = 1
 	}
 	photos := make([]server.Photo, len(visible))
 	for i, idx := range visible {
 		photos[i] = a.Photos[idx]
 	}
-	a.Thumbnails.Request(photos, workers, a.Lib, a.Update)
+	a.Thumbnails.RequestGrid(photos, nil, ThumbnailTargetSide(float32(a.TileWidth), a.Gallery.DisplayScale), a.thumbnailWorkers(), a.Lib, a.Update)
+}
+
+// RequestGalleryThumbnails queues visible viewport photos at highest priority
+// followed by directional overscan prefetch rows at the current tile resolution.
+func (a *Browser) RequestGalleryThumbnails(start, ready int, layout Layout) {
+	if a.Preview.Open || start >= ready || len(a.Filtered) == 0 {
+		return
+	}
+	visibleCount := ready - start
+	visible := make([]server.Photo, visibleCount)
+	for i := range visibleCount {
+		visible[i] = a.Photos[a.Filtered[start+i]]
+	}
+
+	cols := max(1, layout.Cols)
+	visibleRows := max(1, (visibleCount+cols-1)/cols)
+	aheadCount := min(160, max(4, visibleRows*2)*cols)
+	behindCount := min(80, max(2, visibleRows)*cols)
+
+	belowStart := ready
+	belowEnd := min(len(a.Filtered), ready+aheadCount)
+	aboveEnd := start
+	aboveStart := max(0, start-behindCount)
+	if a.Gallery.ScrollDir < 0 {
+		aboveStart = max(0, start-aheadCount)
+		belowEnd = min(len(a.Filtered), ready+behindCount)
+	}
+
+	prefetch := make([]server.Photo, 0, (belowEnd-belowStart)+(aboveEnd-aboveStart))
+	appendBelow := func() {
+		for pos := belowStart; pos < belowEnd; pos++ {
+			prefetch = append(prefetch, a.Photos[a.Filtered[pos]])
+		}
+	}
+	appendAbove := func() {
+		for pos := aboveEnd - 1; pos >= aboveStart; pos-- {
+			prefetch = append(prefetch, a.Photos[a.Filtered[pos]])
+		}
+	}
+	if a.Gallery.ScrollDir < 0 {
+		appendAbove()
+		appendBelow()
+	} else {
+		appendBelow()
+		appendAbove()
+	}
+
+	targetSide := ThumbnailTargetSide(layout.W, a.Gallery.DisplayScale)
+	a.Thumbnails.RequestGrid(visible, prefetch, targetSide, a.thumbnailWorkers(), a.Lib, a.Update)
 }
 
 func (a *Browser) ensurePreviewRuntime() {

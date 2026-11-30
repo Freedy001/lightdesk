@@ -3,6 +3,7 @@ package platform
 import (
 	"bytes"
 	"math"
+	"runtime"
 	"sync"
 	"unsafe"
 
@@ -12,6 +13,7 @@ import (
 type jpegImageIO struct {
 	release           func(object uintptr)
 	createData        func(allocator uintptr, data []byte, count int) uintptr
+	createDataNoCopy  func(allocator uintptr, bytes *byte, count int, bytesDeallocator uintptr) uintptr
 	createMutableData func(allocator uintptr, capacity int) uintptr
 	dataBytes         func(data uintptr) *byte
 	dataLength        func(data uintptr) int
@@ -26,9 +28,12 @@ type jpegImageIO struct {
 	addImage          func(destination, image, options uintptr)
 	finalize          func(destination uintptr) bool
 
-	maxPixelSize, alwaysGenerate uintptr
-	keyCallbacks, valueCallbacks uintptr
-	trueValue, jpegType          uintptr
+	allocatorNull                 uintptr
+	maxPixelSize, alwaysGenerate  uintptr
+	withTransform, shouldCache    uintptr
+	keyCallbacks, valueCallbacks  uintptr
+	trueValue, falseValue         uintptr
+	jpegType                      uintptr
 }
 
 var loadJPEGImageIO = sync.OnceValue(func() *jpegImageIO {
@@ -61,6 +66,7 @@ var loadJPEGImageIO = sync.OnceValue(func() *jpegImageIO {
 	}{
 		{cf, "CFRelease", &io.release},
 		{cf, "CFDataCreate", &io.createData},
+		{cf, "CFDataCreateWithBytesNoCopy", &io.createDataNoCopy},
 		{cf, "CFDataCreateMutable", &io.createMutableData},
 		{cf, "CFDataGetBytePtr", &io.dataBytes},
 		{cf, "CFDataGetLength", &io.dataLength},
@@ -90,9 +96,13 @@ var loadJPEGImageIO = sync.OnceValue(func() *jpegImageIO {
 		}
 		return **(**uintptr)(unsafe.Pointer(&addr))
 	}
+	io.allocatorNull = object(cf, "kCFAllocatorNull")
 	io.maxPixelSize = object(imageIO, "kCGImageSourceThumbnailMaxPixelSize")
 	io.alwaysGenerate = object(imageIO, "kCGImageSourceCreateThumbnailFromImageAlways")
+	io.withTransform = object(imageIO, "kCGImageSourceCreateThumbnailWithTransform")
+	io.shouldCache = object(imageIO, "kCGImageSourceShouldCache")
 	io.trueValue = object(cf, "kCFBooleanTrue")
+	io.falseValue = object(cf, "kCFBooleanFalse")
 	io.keyCallbacks, _ = purego.Dlsym(cf, "kCFTypeDictionaryKeyCallBacks")
 	io.valueCallbacks, _ = purego.Dlsym(cf, "kCFTypeDictionaryValueCallBacks")
 	if io.maxPixelSize == 0 || io.alwaysGenerate == 0 || io.trueValue == 0 || io.keyCallbacks == 0 || io.valueCallbacks == 0 {
@@ -112,11 +122,19 @@ func NativeJPEGThumbnail(data []byte, maxSide int) []byte {
 	if io == nil || len(data) == 0 || maxSide <= 0 || maxSide > math.MaxInt32 {
 		return nil
 	}
-	input := io.createData(0, data, len(data))
+	var input uintptr
+	if io.allocatorNull != 0 {
+		input = io.createDataNoCopy(0, &data[0], len(data), io.allocatorNull)
+	} else {
+		input = io.createData(0, data, len(data))
+	}
 	if input == 0 {
 		return nil
 	}
-	defer io.release(input)
+	defer func() {
+		io.release(input)
+		runtime.KeepAlive(data)
+	}()
 	source := io.createSource(input, 0)
 	if source == 0 {
 		return nil
@@ -131,13 +149,28 @@ func NativeJPEGThumbnail(data []byte, maxSide int) []byte {
 	}
 	defer io.release(size)
 
-	image := io.thumbnail(source, []uintptr{io.maxPixelSize}, []uintptr{size})
+	baseKeys := make([]uintptr, 0, 4)
+	baseVals := make([]uintptr, 0, 4)
+	baseKeys = append(baseKeys, io.maxPixelSize)
+	baseVals = append(baseVals, size)
+	if io.withTransform != 0 {
+		baseKeys = append(baseKeys, io.withTransform)
+		baseVals = append(baseVals, io.trueValue)
+	}
+	if io.shouldCache != 0 && io.falseValue != 0 {
+		baseKeys = append(baseKeys, io.shouldCache)
+		baseVals = append(baseVals, io.falseValue)
+	}
+
+	image := io.thumbnail(source, baseKeys, baseVals)
 	if image != 0 && max(io.imageWidth(image), io.imageHeight(image)) < uint(maxSide) {
 		io.release(image)
 		image = 0
 	}
 	if image == 0 {
-		image = io.thumbnail(source, []uintptr{io.maxPixelSize, io.alwaysGenerate}, []uintptr{size, io.trueValue})
+		keys := append(baseKeys, io.alwaysGenerate)
+		vals := append(baseVals, io.trueValue)
+		image = io.thumbnail(source, keys, vals)
 	}
 	if image == 0 {
 		return nil

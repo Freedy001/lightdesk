@@ -6,14 +6,145 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"image"
+	_ "image/gif"
 	"image/jpeg"
+	_ "image/png"
 	"io"
 	"lightdesk/internal/server/platform"
 	"os"
 	"path/filepath"
 
+	_ "golang.org/x/image/bmp"
 	"golang.org/x/image/draw"
+	_ "golang.org/x/image/tiff"
+	_ "golang.org/x/image/webp"
 )
+
+// GridThumbnailCacheSide is the canonical longest-edge resolution stored on disk
+// for grid thumbnails so zooming the tile slider never invalidates disk cache files.
+const GridThumbnailCacheSide = 512
+
+func gridThumbnailCachePath(cacheDir, kind, id string, diskSide int) string {
+	if cacheDir == "" {
+		return ""
+	}
+	prefix := "grid-thumbnail-v1"
+	if kind == "JPEG" && diskSide == GridThumbnailCacheSide {
+		// Preserve compatibility with existing cached JPEG thumbnails on disk.
+		prefix = "jpeg-thumbnail-v1"
+	}
+	digest := sha256.Sum256(fmt.Appendf(nil, "%s|%d|%s", prefix, diskSide, id))
+	return filepath.Join(cacheDir, fmt.Sprintf("%x.jpg", digest))
+}
+
+// GridThumbnail returns an upright RGBA grid thumbnail bounded by maxSide for any
+// supported photo kind. On disk cache hit it reads only the local cache file
+// (without touching the source volume) and decodes natively directly to RGBA.
+func (l *Library) GridThumbnail(ctx context.Context, id string, maxSide int) (*image.RGBA, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	root, photo, ok := l.previewPhoto(id)
+	if !ok {
+		return nil, os.ErrNotExist
+	}
+	if maxSide <= 0 {
+		return nil, fmt.Errorf("invalid thumbnail size %d", maxSide)
+	}
+
+	diskSide := max(GridThumbnailCacheSide, maxSide)
+	cacheFile := gridThumbnailCachePath(l.cache, photo.Kind, id, diskSide)
+	if cacheFile != "" {
+		if data, err := os.ReadFile(cacheFile); err == nil {
+			if rgba := decodeThumbnailRGBA(data, maxSide); rgba != nil {
+				return rgba, ctx.Err()
+			}
+		}
+	}
+
+	// Bound concurrent cache-miss generations so large uncached files (e.g. 50MB PNGs)
+	// cannot saturate RAM/disk or starve already-cached thumbnail loads.
+	if l.thumbGenSlots != nil {
+		select {
+		case l.thumbGenSlots <- struct{}{}:
+			defer func() { <-l.thumbGenSlots }()
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	// Re-check disk cache after acquiring slot in case another worker just wrote it.
+	if cacheFile != "" {
+		if data, err := os.ReadFile(cacheFile); err == nil {
+			if rgba := decodeThumbnailRGBA(data, maxSide); rgba != nil {
+				return rgba, ctx.Err()
+			}
+		}
+	}
+
+	data, err := l.readThumbnailSource(ctx, root, photo)
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	thumbBytes := platform.NativeJPEGThumbnail(data, diskSide)
+	if len(thumbBytes) > 0 {
+		if rgba := decodeThumbnailRGBA(thumbBytes, maxSide); rgba != nil {
+			if cacheFile != "" && ctx.Err() == nil {
+				writeJPEGThumbnail(cacheFile, thumbBytes, nil)
+			}
+			return rgba, ctx.Err()
+		}
+	}
+
+	diskRGBA := decodeAnyRGBA(data, diskSide)
+	if diskRGBA == nil && photo.Kind == "HEIC" {
+		if f, openErr := l.OpenPreview(ctx, id); openErr == nil {
+			previewData, readErr := readFileSized(f, 0)
+			f.Close()
+			if readErr == nil {
+				diskRGBA = decodeAnyRGBA(previewData, diskSide)
+			}
+		}
+	}
+	if diskRGBA == nil {
+		return nil, fmt.Errorf("无法解码缩略图：%s", photo.Name)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if cacheFile != "" {
+		writeJPEGThumbnail(cacheFile, nil, diskRGBA)
+	}
+	return scaleImageToRGBA(diskRGBA, maxSide), nil
+}
+
+func (l *Library) readThumbnailSource(ctx context.Context, root string, photo Photo) ([]byte, error) {
+	if photo.Kind == "RAW" {
+		f, err := l.OpenPreview(ctx, photo.ID)
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		return readFileSized(f, 0)
+	}
+	if photo.Kind == "HEIC" && l.cache != "" {
+		if data, err := os.ReadFile(filepath.Join(l.cache, photo.ID+".jpg")); err == nil && len(data) > 0 {
+			return data, nil
+		}
+	}
+	f, err := source(root, photo)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return readFileSized(f, photo.Size)
+}
 
 // JPEGThumbnail returns a grid-sized image for a JPEG in the current scan.
 func (l *Library) JPEGThumbnail(ctx context.Context, id string, maxSide int) (image.Image, error) {
@@ -39,13 +170,13 @@ func (l *Library) JPEGThumbnail(ctx context.Context, id string, maxSide int) (im
 	cacheFile := filepath.Join(l.cache, fmt.Sprintf("%x.jpg", digest))
 	if l.cache != "" {
 		if data, err := os.ReadFile(cacheFile); err == nil {
-			if thumbnail := decodeJPEGThumbnail(data, maxSide); thumbnail != nil {
+			if thumbnail := decodeThumbnailRGBA(data, maxSide); thumbnail != nil {
 				return thumbnail, ctx.Err()
 			}
 		}
 	}
 
-	data, err := io.ReadAll(sourceFile)
+	data, err := readFileSized(sourceFile, photo.Size)
 	if err != nil {
 		return nil, err
 	}
@@ -53,7 +184,10 @@ func (l *Library) JPEGThumbnail(ctx context.Context, id string, maxSide int) (im
 		return nil, err
 	}
 	thumbnailData := platform.NativeJPEGThumbnail(data, maxSide)
-	thumbnail := decodeJPEGThumbnail(thumbnailData, maxSide)
+	var thumbnail image.Image
+	if len(thumbnailData) > 0 {
+		thumbnail = decodeThumbnailRGBA(thumbnailData, maxSide)
+	}
 	if thumbnail == nil {
 		thumbnailData = nil
 		thumbnail, err = scaleJPEG(data, maxSide)
@@ -129,6 +263,55 @@ func readFileSized(f *os.File, hint int64) ([]byte, error) {
 	return io.ReadAll(f)
 }
 
+func decodeThumbnailRGBA(data []byte, maxSide int) *image.RGBA {
+	if len(data) == 0 {
+		return nil
+	}
+	if rgba := platform.NativeDecodeRGBA(data, maxSide); rgba != nil {
+		return rgba
+	}
+	img, err := jpeg.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil
+	}
+	return scaleImageToRGBA(img, maxSide)
+}
+
+func decodeAnyRGBA(data []byte, maxSide int) *image.RGBA {
+	if len(data) == 0 {
+		return nil
+	}
+	if rgba := platform.NativeDecodeRGBA(data, maxSide); rgba != nil {
+		return rgba
+	}
+	img, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil
+	}
+	return scaleImageToRGBA(img, maxSide)
+}
+
+func scaleImageToRGBA(src image.Image, maxSide int) *image.RGBA {
+	bounds := src.Bounds()
+	w, h := bounds.Dx(), bounds.Dy()
+	if w <= 0 || h <= 0 {
+		return nil
+	}
+	longest := max(w, h)
+	if maxSide > 0 && longest > maxSide {
+		dw, dh := max(1, w*maxSide/longest), max(1, h*maxSide/longest)
+		dst := image.NewRGBA(image.Rect(0, 0, dw, dh))
+		draw.ApproxBiLinear.Scale(dst, dst.Bounds(), src, bounds, draw.Src, nil)
+		return dst
+	}
+	if rgba, ok := src.(*image.RGBA); ok && bounds.Min == (image.Point{}) && rgba.Stride == 4*w {
+		return rgba
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, w, h))
+	draw.Draw(dst, dst.Bounds(), src, bounds.Min, draw.Src)
+	return dst
+}
+
 func decodeJPEGThumbnail(data []byte, maxSide int) image.Image {
 	config, err := jpeg.DecodeConfig(bytes.NewReader(data))
 	if err != nil || max(config.Width, config.Height) > maxSide {
@@ -146,15 +329,7 @@ func scaleJPEG(data []byte, maxSide int) (image.Image, error) {
 	if err != nil {
 		return nil, err
 	}
-	bounds := original.Bounds()
-	longest := max(bounds.Dx(), bounds.Dy())
-	if longest <= maxSide {
-		return original, nil
-	}
-	width, height := max(1, bounds.Dx()*maxSide/longest), max(1, bounds.Dy()*maxSide/longest)
-	thumbnail := image.NewRGBA(image.Rect(0, 0, width, height))
-	draw.ApproxBiLinear.Scale(thumbnail, thumbnail.Bounds(), original, bounds, draw.Src, nil)
-	return thumbnail, nil
+	return scaleImageToRGBA(original, maxSide), nil
 }
 
 func writeJPEGThumbnail(path string, data []byte, thumbnail image.Image) {

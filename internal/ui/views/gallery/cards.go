@@ -92,6 +92,12 @@ func photoCard(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, po
 		// Photo thumbnail frame
 		item, ready := a.Thumbnails.Lookup(photo.ID)
 		thumbBox := ui.Box(c).FillWidth().Grow(1).MinHeight(0).Center().Clip().Radius(9)
+		fadeState := ui.Local(thumbBox, "thumb-fade", func() uint8 {
+			if ready {
+				return 0 // Already decoded in RAM when card enters viewport: render immediately.
+			}
+			return 1 // Entered as placeholder: fade in smoothly once decoded.
+		})
 		switch {
 		case item.Bitmap != nil:
 			thumbBox.Background(p.PhotoBg)
@@ -104,13 +110,14 @@ func photoCard(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, po
 		thumbBox.Children(func() {
 			if item.Bitmap != nil {
 				img := ui.Image(c, item.Bitmap).Fill().Fit(ui.Contain)
-				shown := ui.Local(img, "thumb-shown", func() bool { return false })
-				imgPose := ui.Pose{}
-				if !*shown {
-					imgPose, *shown = ui.Pose{Scale: 0.97, Fade: 0.65}, true
+				switch *fadeState {
+				case 1:
+					*fadeState = 2
+					img.AnimatePose(ui.Pose{Scale: 0.97, Fade: 0.65}, ui.Smooth)
 					c.Invalidate()
+				case 2:
+					img.AnimatePose(ui.Pose{}, ui.Smooth)
 				}
-				img.AnimatePose(imgPose, ui.Smooth)
 			} else if ready {
 				ui.Text(c, "无可用预览").FontSize(11.5).TextColor(t.TextMuted)
 			} else {

@@ -20,7 +20,9 @@ type previewImageIO struct {
 	createDataNoCopy    func(allocator uintptr, bytes *byte, count int, bytesDeallocator uintptr) uintptr
 	createNumber        func(allocator uintptr, numberType int, value *int32) uintptr
 	createDictionary    func(allocator uintptr, keys, values []uintptr, count int, keyCallbacks, valueCallbacks uintptr) uintptr
+	createURL           func(allocator uintptr, path []byte, length int, isDirectory bool) uintptr
 	createSource        func(data, options uintptr) uintptr
+	createSourceURL     func(url, options uintptr) uintptr
 	sourceGetCount      func(source uintptr) uint
 	createThumbnail     func(source uintptr, index uint, options uintptr) uintptr
 	imageWidth          func(image uintptr) uint
@@ -34,6 +36,7 @@ type previewImageIO struct {
 	maxPixelSize   uintptr
 	alwaysGenerate uintptr
 	withTransform  uintptr
+	shouldCache    uintptr
 	shouldCacheImm uintptr
 	keyCallbacks   uintptr
 	valueCallbacks uintptr
@@ -78,6 +81,7 @@ var loadPreviewImageIO = sync.OnceValue(func() *previewImageIO {
 		{cf, "CFDataCreateWithBytesNoCopy", &io.createDataNoCopy},
 		{cf, "CFNumberCreate", &io.createNumber},
 		{cf, "CFDictionaryCreate", &io.createDictionary},
+		{cf, "CFURLCreateFromFileSystemRepresentation", &io.createURL},
 		{cg, "CGImageGetWidth", &io.imageWidth},
 		{cg, "CGImageGetHeight", &io.imageHeight},
 		{cg, "CGColorSpaceCreateWithName", &io.createColorSpace},
@@ -85,6 +89,7 @@ var loadPreviewImageIO = sync.OnceValue(func() *previewImageIO {
 		{cg, "CGBitmapContextCreate", &io.createBitmapContext},
 		{cg, "CGContextDrawImage", &io.drawImage},
 		{imageIO, "CGImageSourceCreateWithData", &io.createSource},
+		{imageIO, "CGImageSourceCreateWithURL", &io.createSourceURL},
 		{imageIO, "CGImageSourceGetCount", &io.sourceGetCount},
 		{imageIO, "CGImageSourceCreateThumbnailAtIndex", &io.createThumbnail},
 	} {
@@ -106,6 +111,7 @@ var loadPreviewImageIO = sync.OnceValue(func() *previewImageIO {
 	io.maxPixelSize = object(imageIO, "kCGImageSourceThumbnailMaxPixelSize")
 	io.alwaysGenerate = object(imageIO, "kCGImageSourceCreateThumbnailFromImageAlways")
 	io.withTransform = object(imageIO, "kCGImageSourceCreateThumbnailWithTransform")
+	io.shouldCache = object(imageIO, "kCGImageSourceShouldCache")
 	io.shouldCacheImm = object(imageIO, "kCGImageSourceShouldCacheImmediately")
 	io.trueValue = object(cf, "kCFBooleanTrue")
 	io.falseValue = object(cf, "kCFBooleanFalse")
@@ -153,8 +159,24 @@ func NativeDecodeRGBA(data []byte, maxSide int) *image.RGBA {
 		io.release(input)
 		runtime.KeepAlive(data)
 	}()
+	return io.decode(io.createSource(input, 0), maxSide)
+}
 
-	source := io.createSource(input, 0)
+// NativeDecodeFileRGBA lets Image I/O downsample directly from a file.
+func NativeDecodeFileRGBA(path string, maxSide int) *image.RGBA {
+	io := loadPreviewImageIO()
+	if io == nil || path == "" || maxSide <= 0 || maxSide > math.MaxInt32 {
+		return nil
+	}
+	url := io.createURL(0, []byte(path), len(path), false)
+	if url == 0 {
+		return nil
+	}
+	defer io.release(url)
+	return io.decode(io.createSourceURL(url, 0), maxSide)
+}
+
+func (io *previewImageIO) decode(source uintptr, maxSide int) *image.RGBA {
 	if source == 0 {
 		return nil
 	}
@@ -163,10 +185,14 @@ func NativeDecodeRGBA(data []byte, maxSide int) *image.RGBA {
 		return nil
 	}
 
-	keys := make([]uintptr, 0, 4)
-	vals := make([]uintptr, 0, 4)
+	keys := make([]uintptr, 0, 5)
+	vals := make([]uintptr, 0, 5)
 	keys = append(keys, io.alwaysGenerate, io.withTransform)
 	vals = append(vals, io.trueValue, io.trueValue)
+	if io.shouldCache != 0 && io.falseValue != 0 {
+		keys = append(keys, io.shouldCache)
+		vals = append(vals, io.falseValue)
+	}
 	if io.shouldCacheImm != 0 && io.falseValue != 0 {
 		keys = append(keys, io.shouldCacheImm)
 		vals = append(vals, io.falseValue)

@@ -57,17 +57,23 @@ type CopyResult struct {
 	Transferred int64
 }
 type Library struct {
-	scanMu       sync.Mutex
-	mu           sync.RWMutex
-	photos       map[string]Photo
-	root, cache  string
-	staged       map[string]Photo
-	stagedRoot   string
-	previewSlots chan struct{}
+	scanMu        sync.Mutex
+	mu            sync.RWMutex
+	photos        map[string]Photo
+	root, cache   string
+	staged        map[string]Photo
+	stagedRoot    string
+	previewSlots  chan struct{}
+	thumbGenSlots chan struct{}
 }
 
 func New(cache string) *Library {
-	return &Library{photos: map[string]Photo{}, cache: cache, previewSlots: make(chan struct{}, 2)}
+	return &Library{
+		photos:        map[string]Photo{},
+		cache:         cache,
+		previewSlots:  make(chan struct{}, 2),
+		thumbGenSlots: make(chan struct{}, 4),
+	}
 }
 func Exiftool() string {
 	for _, p := range []string{"exiftool", "/opt/homebrew/bin/exiftool", "/usr/local/bin/exiftool"} {

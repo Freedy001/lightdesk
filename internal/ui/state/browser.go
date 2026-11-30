@@ -44,6 +44,9 @@ type DateGroup struct {
 type GalleryState struct {
 	Scroll, Dates ui.ScrollState
 	Width, Height float32
+	DisplayScale  float32
+	LastScrollY   float32
+	ScrollDir     int
 	Drag          *Marquee
 }
 

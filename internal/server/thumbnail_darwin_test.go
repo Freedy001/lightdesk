@@ -19,6 +19,20 @@ func TestImageIOJPEGThumbnail(t *testing.T) {
 	if size := thumbnail.Bounds().Size(); size != (image.Point{512, 256}) {
 		t.Fatalf("Image I/O thumbnail size = %v", size)
 	}
+
+	// Oriented JPEG (EXIF 6 = 90° CW) must be saved upright.
+	oriented, err := jpegorient.OrientJPEG(jpegThumbnailFixture(t), 6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uprightData := platform.NativeJPEGThumbnail(oriented, 512)
+	upright := decodeJPEGThumbnail(uprightData, 512)
+	if upright == nil {
+		t.Fatal("Image I/O failed to generate upright thumbnail for EXIF-oriented JPEG")
+	}
+	if size := upright.Bounds().Size(); size != (image.Point{256, 512}) {
+		t.Fatalf("oriented thumbnail size = %v, want (256,512)", size)
+	}
 }
 
 func TestImageIODecodeRGBA(t *testing.T) {
