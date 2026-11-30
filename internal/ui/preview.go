@@ -1,10 +1,10 @@
-package main
+package ui
 
 import (
 	"context"
 	"io"
 
-	"a7c-browser/internal/library"
+	"a7c-browser/internal/server"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -75,7 +75,7 @@ func (a *browser) requestThumbnails(visible []int) {
 	}
 }
 
-func readBitmap(ctx context.Context, lib *library.Library, id string, maxSide int) (*ui.Bitmap, error) {
+func readBitmap(ctx context.Context, lib *server.Library, id string, maxSide int) (*ui.Bitmap, error) {
 	f, err := lib.OpenPreview(ctx, id)
 	if err != nil {
 		return nil, err

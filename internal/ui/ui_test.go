@@ -1,4 +1,4 @@
-package main
+package ui
 
 import (
 	"context"
@@ -12,14 +12,14 @@ import (
 	"testing"
 	"time"
 
-	"a7c-browser/internal/library"
+	"a7c-browser/internal/server"
 	"github.com/egoist/mygo/ui"
 )
 
 func TestNativeBrowserInteractions(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	a := newBrowser(ctx, library.New(t.TempDir()))
+	a := newBrowser(ctx, server.New(t.TempDir()))
 	updates := make(chan func(), 64)
 	a.update = func(fn func()) { updates <- fn }
 	source := nativePhotoFixture(t)
@@ -236,7 +236,7 @@ func TestGalleryScrollsBeyondItsVisibleItems(t *testing.T) {
 	a := newBrowser(context.Background(), nil)
 	for i := range 360 {
 		name := fmt.Sprintf("PHOTO-%03d.JPG", i)
-		a.photos = append(a.photos, library.Photo{ID: name, Name: name, Kind: "JPEG"})
+		a.photos = append(a.photos, server.Photo{ID: name, Name: name, Kind: "JPEG"})
 	}
 	a.applyFilters()
 	tt := ui.NewTester(a.view, 860, 580)
@@ -310,11 +310,11 @@ func nativePhotoFixture(t *testing.T) string {
 func TestScanBatchesUpdateTheGalleryWithoutLosingSelection(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	a := newBrowser(ctx, library.New(t.TempDir()))
+	a := newBrowser(ctx, server.New(t.TempDir()))
 	a.update = func(func()) {}
-	first := library.Photo{ID: "first", Name: "first.JPG", Taken: "2026-10-25 12:00:00", Date: "2026-10-25", Kind: "JPEG"}
-	next := library.Photo{ID: "next", Name: "next.JPG", Taken: "2026-10-26 12:00:00", Date: "2026-10-26", Kind: "JPEG"}
-	a.setLibrary(library.Result{Root: t.TempDir(), Photos: []library.Photo{first}})
+	first := server.Photo{ID: "first", Name: "first.JPG", Taken: "2026-10-25 12:00:00", Date: "2026-10-25", Kind: "JPEG"}
+	next := server.Photo{ID: "next", Name: "next.JPG", Taken: "2026-10-26 12:00:00", Date: "2026-10-26", Kind: "JPEG"}
+	a.setLibrary(server.Result{Root: t.TempDir(), Photos: []server.Photo{first}})
 	a.task = "扫描照片"
 	tt := ui.NewTester(a.view, 860, 580)
 	item, ok := tt.AccessByRole(ui.RoleListItem, first.Name)
@@ -323,7 +323,7 @@ func TestScanBatchesUpdateTheGalleryWithoutLosingSelection(t *testing.T) {
 	}
 	x, y := item.Bounds.X+item.Bounds.W/2, item.Bounds.Y+item.Bounds.H/2
 	tt.Press(x, y)
-	a.appendScanPhotos([]library.Photo{next})
+	a.appendScanPhotos([]server.Photo{next})
 	tt.Frame()
 	if _, ok := tt.AccessByRole(ui.RoleListItem, next.Name); ok {
 		t.Fatal("batch reordered the photos during pointer capture")
@@ -340,9 +340,9 @@ func TestScanBatchesUpdateTheGalleryWithoutLosingSelection(t *testing.T) {
 func TestScanPlaceholdersReserveTheGridWithoutSelectingUnloadedPhotos(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	a := newBrowser(ctx, library.New(t.TempDir()))
+	a := newBrowser(ctx, server.New(t.TempDir()))
 	a.update = func(func()) {}
-	a.setLibrary(library.Result{Root: t.TempDir()})
+	a.setLibrary(server.Result{Root: t.TempDir()})
 	a.task = "扫描照片"
 	a.scanTotal = 360
 	tt := ui.NewTester(a.view, 860, 580)
@@ -355,7 +355,7 @@ func TestScanPlaceholdersReserveTheGridWithoutSelectingUnloadedPhotos(t *testing
 
 	// Showing a ready photo in the grid must not shrink the scroll extent.
 	fullExtent := a.gallery.scroll.MaxY
-	a.appendScanPhotos([]library.Photo{{ID: "ready", Name: "ready.JPG", Kind: "JPEG",
+	a.appendScanPhotos([]server.Photo{{ID: "ready", Name: "ready.JPG", Kind: "JPEG",
 		Taken: "2026-10-26 12:00:00", Date: "2026-10-26"}})
 	tt.Frame()
 	if _, ok := tt.AccessByRole(ui.RoleListItem, "ready.JPG"); !ok || a.gallery.scroll.MaxY != fullExtent {
@@ -385,7 +385,7 @@ func TestCopyStatusFitsOneRowAtMinimumWindowWidth(t *testing.T) {
 	now := tt.Now()
 	q := &copyQueue{
 		started: now.Add(-2 * time.Second), total: 234, totalBytes: 128 << 20,
-		progress: library.Progress{Done: 9, BytesDone: 32 << 20, Transferred: 32 << 20},
+		progress: server.Progress{Done: 9, BytesDone: 32 << 20, Transferred: 32 << 20},
 	}
 	q.recordSpeedSample(q.started, 0)
 	q.recordSpeedSample(now, q.progress.Transferred)

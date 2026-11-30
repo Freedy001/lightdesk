@@ -16,6 +16,12 @@ go tool mygo build -skip-dmg
 
 在 Apple Silicon 上，应用输出到 `build/bin/darwin-arm64/A7C Browser.app`。ExifTool 用于读取拍摄日期和提取 RAW 内嵌 JPEG。可用 `brew install exiftool` 安装，图形应用也会搜索 `/opt/homebrew/bin/exiftool` 和 `/usr/local/bin/exiftool`。缺失时日期使用文件修改时间，RAW/HEIC 预览在 macOS 上尝试用系统解码。
 
+## 代码结构
+
+- `main.go` 初始化照片库并启动桌面应用。
+- `internal/ui` 管理原生窗口、照片网格、选择、预览和复制队列交互。
+- `internal/server` 提供照片扫描、元数据索引、预览提取和文件复制。
+
 ## 使用
 
 1. 将 A7C 的 USB 连接模式设为「海量存储器」。点「连接 A7C」扫描 `/Volumes/Untitled`，或在「照片来源」选择其他卷或本地文件夹。目录枚举结束后，全部照片视图按总数显示占位相框。首次读 EXIF 时先处理 8 张，后续每批最多处理 32 张。照片陆续填入网格，已显示的照片可以先浏览和预览。
@@ -31,7 +37,7 @@ go tool mygo build -skip-dmg
 - 同名目标一律跳过。目标目录须在当前来源之外，日期子目录不能通过符号链接指向其他位置。
 - 复制分块执行。失败或取消时清理当前未完成文件，已完成的文件保留。优先通过硬链接原子发布。FAT/exFAT 使用独占创建，强制结束进程可能留下未完成文件。
 - 本地缓存目录为 `~/Library/Caches/a7c-browser/`。扫描索引保存到 SQLite，文件大小及修改时间相同的照片复用拍摄元数据。RAW 和 HEIC 的预览也保存在此目录，ARW 优先直接读取已索引的内嵌 JPEG。
-- 缓存保留 30 天，期限由 `internal/library/cache.go` 中的 `CacheRetentionDays` 定义。每次启动自动清理过期项。扫描索引按最近一次成功纳入扫描的时间计，预览按生成时间计。
+- 缓存保留 30 天，期限由 `internal/server/cache.go` 中的 `CacheRetentionDays` 定义。每次启动自动清理过期项。扫描索引按最近一次成功纳入扫描的时间计，预览按生成时间计。
 - 更换设备或添加照片后可手动重新扫描。
 
 ## 验证
@@ -41,7 +47,7 @@ go test -race ./...
 go vet ./...
 
 # 可选真实相机只读测试
-A7C_TEST_SOURCE=/Volumes/Untitled/DCIM go test -v ./internal/library -run 'TestConnected'
+A7C_TEST_SOURCE=/Volumes/Untitled/DCIM go test -v ./internal/server -run 'TestConnected'
 ```
 
 界面集成测试使用 MyGo 的无窗口测试器和临时照片样本，覆盖原生网格、选择、预览、复制和筛选。真实相机测试只读取来源文件，缓存保存在临时目录。

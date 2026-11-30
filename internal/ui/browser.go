@@ -1,4 +1,4 @@
-package main
+package ui
 
 import (
 	"context"
@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"a7c-browser/internal/library"
+	"a7c-browser/internal/server"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
@@ -35,13 +35,13 @@ type dateGroup struct {
 
 type browser struct {
 	ctx    context.Context
-	lib    *library.Library
+	lib    *server.Library
 	window *mygo.Window
 	update func(func())
 	jobs   sync.WaitGroup
 
 	root       string
-	photos     []library.Photo
+	photos     []server.Photo
 	dates      []dateGroup
 	dateCounts map[string]int
 	totalBytes int64
@@ -57,7 +57,7 @@ type browser struct {
 	tileWidth      float64
 	filtered       []int
 	filterScratch  []int
-	scanWaiting    []library.Photo
+	scanWaiting    []server.Photo
 	scanTotal      int
 	selected       map[int]uint64
 	selectionSeq   uint64
@@ -67,7 +67,7 @@ type browser struct {
 
 	picking  bool
 	task     string
-	progress library.Progress
+	progress server.Progress
 	cancel   context.CancelFunc
 	stopping bool
 
@@ -88,16 +88,16 @@ type browser struct {
 	thumbnails thumbnailCache
 }
 
-func newBrowser(ctx context.Context, lib *library.Library) *browser {
+func newBrowser(ctx context.Context, lib *server.Library) *browser {
 	return &browser{
-		ctx: ctx, lib: lib, exiftool: library.Exiftool() != "",
+		ctx: ctx, lib: lib, exiftool: server.Exiftool() != "",
 		tileWidth: 190, order: "最新优先", byDate: true,
 		selected: make(map[int]uint64), cursor: -1, anchor: -1,
 		previewSlot: make(chan struct{}, 1),
 	}
 }
 
-func (a *browser) setLibrary(result library.Result) {
+func (a *browser) setLibrary(result server.Result) {
 	a.closePreview()
 	a.gallery.drag = nil
 	a.root, a.warnings = result.Root, result.Warnings
@@ -117,7 +117,7 @@ func (a *browser) setLibrary(result library.Result) {
 	a.appendScanPhotos(result.Photos)
 }
 
-func (a *browser) matches(p library.Photo, query string) bool {
+func (a *browser) matches(p server.Photo, query string) bool {
 	return (len(a.selectedDates) == 0 || a.selectedDates[p.Date]) &&
 		(a.kind == allPhotos || a.kind == rawPhotos && p.Kind == "RAW" ||
 			a.kind == jpegPhotos && p.Kind == "JPEG" ||
@@ -126,7 +126,7 @@ func (a *browser) matches(p library.Photo, query string) bool {
 }
 
 func (a *browser) compareFiltered(i, j int) int {
-	order := library.ComparePhotos(a.photos[i], a.photos[j])
+	order := server.ComparePhotos(a.photos[i], a.photos[j])
 	if a.order == "最早优先" {
 		return -order
 	}
@@ -146,7 +146,7 @@ func (a *browser) applyFilters() {
 	a.gallery.scroll.Y = 0
 }
 
-func (a *browser) appendScanPhotos(photos []library.Photo) {
+func (a *browser) appendScanPhotos(photos []server.Photo) {
 	if len(photos) == 0 {
 		return
 	}
@@ -349,12 +349,12 @@ func (a *browser) scan(root string) {
 	}
 	var pending struct {
 		sync.Mutex
-		photos []library.Photo
+		photos []server.Photo
 		total  int
 		posted bool
 	}
 	var rollback func()
-	publish := func(update library.ScanUpdate) {
+	publish := func(update server.ScanUpdate) {
 		pending.Lock()
 		pending.photos = append(pending.photos, update.Photos...)
 		pending.total = update.Total
@@ -374,17 +374,17 @@ func (a *browser) scan(root string) {
 			}
 			if rollback == nil {
 				rollback = a.snapshotLibrary()
-				a.setLibrary(library.Result{Root: update.Root})
+				a.setLibrary(server.Result{Root: update.Root})
 			}
 			a.scanTotal = max(0, total)
 			a.appendScanPhotos(batch)
 			if total >= 0 {
-				a.progress = library.Progress{Phase: "读取拍摄日期", Done: len(a.photos) + len(a.scanWaiting), Total: total}
+				a.progress = server.Progress{Phase: "读取拍摄日期", Done: len(a.photos) + len(a.scanWaiting), Total: total}
 			}
 		})
 	}
-	a.runTask("扫描照片", func(ctx context.Context, report func(library.Progress)) func() {
-		result, err := a.lib.ScanWithUpdates(ctx, root, func(p library.Progress) {
+	a.runTask("扫描照片", func(ctx context.Context, report func(server.Progress)) func() {
+		result, err := a.lib.ScanWithUpdates(ctx, root, func(p server.Progress) {
 			if p.Total == 0 {
 				report(p)
 			}
@@ -412,7 +412,7 @@ func (a *browser) scan(root string) {
 }
 
 func (a *browser) snapshotLibrary() func() {
-	previous := library.Result{Root: a.root, Photos: a.photos, Warnings: a.warnings}
+	previous := server.Result{Root: a.root, Photos: a.photos, Warnings: a.warnings}
 	dates, anchor, chosen := maps.Clone(a.selectedDates), a.dateAnchor, maps.Clone(a.selected)
 	bytes := a.selectedBytes
 	scroll, datesScroll := a.gallery.scroll.Y, a.gallery.dates.Y
@@ -425,17 +425,17 @@ func (a *browser) snapshotLibrary() func() {
 	}
 }
 
-func (a *browser) runTask(phase string, run func(context.Context, func(library.Progress)) func()) {
+func (a *browser) runTask(phase string, run func(context.Context, func(server.Progress)) func()) {
 	if a.task != "" || a.picking {
 		return
 	}
 	ctx, cancel := context.WithCancel(a.ctx)
 	a.task, a.cancel, a.stopping = phase, cancel, false
-	a.progress, a.status = library.Progress{Phase: phase}, ""
+	a.progress, a.status = server.Progress{Phase: phase}, ""
 	a.jobs.Go(func() {
 		defer cancel()
 		var last time.Time
-		finish := run(ctx, func(p library.Progress) {
+		finish := run(ctx, func(p server.Progress) {
 			now := time.Now()
 			if now.Sub(last) >= 60*time.Millisecond {
 				last = now

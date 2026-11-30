@@ -1,6 +1,6 @@
 //go:build !darwin
 
-package library
+package server
 
 import "io/fs"
 

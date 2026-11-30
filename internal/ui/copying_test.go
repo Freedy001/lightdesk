@@ -1,16 +1,16 @@
-package main
+package ui
 
 import (
 	"testing"
 	"time"
 
-	"a7c-browser/internal/library"
+	"a7c-browser/internal/server"
 )
 
 func TestCopyRemainingTimeIncludesAppendedBytes(t *testing.T) {
 	q := copyQueue{started: time.Now(), totalBytes: 1200, settledBytes: 100,
-		result:   library.CopyResult{Transferred: 100},
-		progress: library.Progress{BytesDone: 200, Transferred: 200}}
+		result:   server.CopyResult{Transferred: 100},
+		progress: server.Progress{BytesDone: 200, Transferred: 200}}
 	now := q.started.Add(3 * time.Second)
 	if got := q.remainingTime(now); got != "剩余约 9 秒" {
 		t.Fatalf("initial estimate: %q", got)

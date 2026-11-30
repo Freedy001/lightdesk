@@ -1,4 +1,4 @@
-package main
+package ui
 
 import (
 	"context"
@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"a7c-browser/internal/library"
+	"a7c-browser/internal/server"
 )
 
 type copyItem struct {
@@ -43,8 +43,8 @@ type copyQueue struct {
 
 	total, settled           int
 	totalBytes, settledBytes int64
-	progress                 library.Progress
-	result                   library.CopyResult
+	progress                 server.Progress
+	result                   server.CopyResult
 	speedSamples             []copySpeedSample
 }
 
@@ -126,10 +126,10 @@ func (a *browser) startCopyBatch(q *copyQueue) {
 	batch := q.pending[0]
 	q.pending[0] = copyBatch{}
 	q.pending = q.pending[1:]
-	q.progress = library.Progress{}
+	q.progress = server.Progress{}
 	a.jobs.Go(func() {
 		var last time.Time
-		result, err := a.lib.Copy(q.ctx, batch.ids, q.destination, batch.byDate, func(p library.Progress) {
+		result, err := a.lib.Copy(q.ctx, batch.ids, q.destination, batch.byDate, func(p server.Progress) {
 			if now := time.Now(); now.Sub(last) >= 120*time.Millisecond {
 				last = now
 				a.update(func() {

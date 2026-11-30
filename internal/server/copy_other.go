@@ -1,5 +1,5 @@
 //go:build !darwin
 
-package library
+package server
 
 func copyPasses(_ string) int64 { return 1 }
