@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-labelledby="title">
-  <title id="title">A7C Browser — rainbow camera frame with a prominent snow-covered mountain in its lens</title>
+  <title id="title">Lightdesk — rainbow camera frame with a prominent snow-covered mountain in its lens</title>
   <!-- Render to PNG with a full SVG 1.1 renderer (e.g. rsvg-convert -w 1024 -h 1024 build/appicon.svg -o build/appicon.png). -->
   <defs>
     <linearGradient id="tileBg" x1="512" y1="100" x2="512" y2="924" gradientUnits="userSpaceOnUse">

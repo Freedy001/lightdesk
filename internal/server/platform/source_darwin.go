@@ -1,4 +1,4 @@
-package server
+package platform
 
 import (
 	"bytes"
@@ -38,7 +38,7 @@ var getVolumeAttrs = sync.OnceValue(func() func(string, *volumeAttributes, *volu
 	return getAttrs
 })
 
-func sourceIdentity(root string, info fs.FileInfo) string {
+func SourceIdentity(root string, info fs.FileInfo) string {
 	// getattrlist expects the mounted volume's root for ATTR_VOL_UUID.
 	var stat unix.Statfs_t
 	if getAttrs := getVolumeAttrs(); getAttrs != nil && unix.Statfs(root, &stat) == nil {

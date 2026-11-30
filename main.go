@@ -5,8 +5,8 @@ import (
 	"os"
 	"path/filepath"
 
-	"a7c-browser/internal/server"
-	"a7c-browser/internal/ui"
+	"lightdesk/internal/server"
+	"lightdesk/internal/ui"
 )
 
 func main() {

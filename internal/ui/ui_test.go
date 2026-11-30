@@ -6,24 +6,27 @@ import (
 	"image"
 	"image/color"
 	"image/jpeg"
+	"lightdesk/internal/ui/copyqueue"
+	"lightdesk/internal/ui/state"
+	"lightdesk/internal/ui/theme"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"a7c-browser/internal/server"
 	"github.com/egoist/mygo/ui"
+	"lightdesk/internal/server"
 )
 
 func TestNativeBrowserInteractions(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	a := newBrowser(ctx, server.New(t.TempDir()))
+	a := state.New(ctx, server.New(t.TempDir()))
 	updates := make(chan func(), 64)
-	a.update = func(fn func()) { updates <- fn }
+	a.Update = func(fn func()) { updates <- fn }
 	source := nativePhotoFixture(t)
-	a.scan(source)
+	a.Scan(source)
 	waitFor := func(done func() bool, frame func()) {
 		t.Helper()
 		deadline := time.NewTimer(12 * time.Second)
@@ -34,20 +37,20 @@ func TestNativeBrowserInteractions(t *testing.T) {
 				update()
 				frame()
 			case <-deadline.C:
-				t.Fatalf("timed out, status %q, task %q", a.status, a.task)
+				t.Fatalf("timed out, status %q, task %q", a.Status, a.Task)
 			}
 		}
 	}
-	waitFor(func() bool { return a.task == "" }, func() {})
-	if len(a.photos) != 6 || len(a.dates) != 2 {
-		t.Fatalf("scan failed: %d photos, %d dates, %s", len(a.photos), len(a.dates), a.status)
+	waitFor(func() bool { return a.Task == "" }, func() {})
+	if len(a.Photos) != 6 || len(a.Dates) != 2 {
+		t.Fatalf("scan failed: %d photos, %d dates, %s", len(a.Photos), len(a.Dates), a.Status)
 	}
 
-	tt := ui.NewTester(a.view, 1400, 920)
-	waitFor(func() bool { return a.thumbnails.items[a.photos[0].ID].bitmap != nil }, tt.Frame)
+	tt := ui.NewTester(rootView(a), 1400, 920)
+	waitFor(func() bool { return a.Thumbnails.Bitmap(a.Photos[0].ID) != nil }, tt.Frame)
 	card := func(i int) ui.Rect {
 		t.Helper()
-		p := a.photos[a.filtered[i]]
+		p := a.Photos[a.Filtered[i]]
 		item, found := tt.AccessByRole(ui.RoleListItem, p.Name)
 		if !found {
 			t.Fatalf("missing %s, texts %q", p.Name, tt.Texts())
@@ -63,40 +66,40 @@ func TestNativeBrowserInteractions(t *testing.T) {
 	}
 	chosen := func(n int) {
 		t.Helper()
-		if len(a.selected) != n {
-			t.Fatalf("selected %d, want %d", len(a.selected), n)
+		if len(a.Selected) != n {
+			t.Fatalf("selected %d, want %d", len(a.Selected), n)
 		}
 	}
 	first, second, third, fourth := card(0), card(1), card(2), card(3)
 
-	click("选择 " + a.photos[0].Name)
-	click("选择 " + a.photos[1].Name)
+	click("选择 " + a.Photos[0].Name)
+	click("选择 " + a.Photos[1].Name)
 	chosen(2)
-	click("选择 " + a.photos[0].Name)
+	click("选择 " + a.Photos[0].Name)
 	chosen(1)
 	tt.ClickAt(center(first))
 	chosen(1)
-	if err := tt.ClickWith(ui.Cmd, a.photos[1].Name); err != nil {
+	if err := tt.ClickWith(ui.Cmd, a.Photos[1].Name); err != nil {
 		t.Fatal(err)
 	}
 	chosen(2)
-	if err := tt.ClickWith(ui.Shift, a.photos[3].Name); err != nil {
+	if err := tt.ClickWith(ui.Shift, a.Photos[3].Name); err != nil {
 		t.Fatal(err)
 	}
 	chosen(3)
 
 	tt.Key(0, ui.KeySpace)
-	if !a.previewOpen {
+	if !a.Preview.Open {
 		t.Fatal("space did not open preview")
 	}
-	old := a.previewPhoto
+	old := a.Preview.Photo
 	tt.Key(0, ui.KeyLeft)
-	if a.previewPhoto == old {
+	if a.Preview.Photo == old {
 		t.Fatal("left did not navigate the preview")
 	}
-	waitFor(func() bool { return a.previewImage != nil }, tt.Frame)
+	waitFor(func() bool { return a.Preview.Image != nil }, tt.Frame)
 	tt.Key(0, ui.KeyEscape)
-	if a.previewOpen {
+	if a.Preview.Open {
 		t.Fatal("Escape did not dismiss preview")
 	}
 	click("取消选择")
@@ -111,7 +114,7 @@ func TestNativeBrowserInteractions(t *testing.T) {
 	tt.ClickAt(center(fourth))
 	chosen(1)
 	tt.ClickAt(center(fourth))
-	if !a.previewOpen {
+	if !a.Preview.Open {
 		t.Fatal("double click did not open preview")
 	}
 	tt.Key(0, ui.KeyEscape)
@@ -120,112 +123,112 @@ func TestNativeBrowserInteractions(t *testing.T) {
 	tt.ClickAt(center(first))
 	chosen(1)
 
-	a.destination = t.TempDir()
+	a.Destination = t.TempDir()
 	tt.Key(ui.Cmd, ui.KeyC)
-	if a.copyQueue == nil || a.copyQueue.total != 1 || !tt.HasText("正在估算剩余时间…") {
+	if a.CopyQueue == nil || a.CopyQueue.Total != 1 || !tt.HasText("正在估算剩余时间…") {
 		t.Fatal("copy shortcut did not start an inline copy task")
 	}
 	tt.ClickAt(center(second))
 	click("追加复制")
 	click("追加复制")
-	if a.copyQueue == nil || a.copyQueue.total != 2 {
+	if a.CopyQueue == nil || a.CopyQueue.Total != 2 {
 		t.Fatal("appending should add new photos once")
 	}
-	waitFor(func() bool { return a.task == "" }, tt.Frame)
+	waitFor(func() bool { return a.Task == "" }, tt.Frame)
 	click("查看复制结果")
-	if !a.resultsOpen || !strings.Contains(a.copyResult, "已复制 2 张") {
-		t.Fatalf("missing copy result: %q", a.copyResult)
+	if !a.ResultsOpen || !strings.Contains(a.CopyResult, "已复制 2 张") {
+		t.Fatalf("missing copy result: %q", a.CopyResult)
 	}
-	for _, p := range a.photos[:2] {
-		if _, err := os.Stat(filepath.Join(a.destination, p.Date, p.Name)); err != nil {
+	for _, p := range a.Photos[:2] {
+		if _, err := os.Stat(filepath.Join(a.Destination, p.Date, p.Name)); err != nil {
 			t.Fatal(err)
 		}
 	}
 	tt.Key(0, ui.KeyEscape)
 	click("复制所选")
-	waitFor(func() bool { return a.task == "" }, tt.Frame)
-	if !strings.Contains(a.copyResult, "跳过同名文件 1 张") {
-		t.Fatalf("copy collision went unreported: %q", a.copyResult)
+	waitFor(func() bool { return a.Task == "" }, tt.Frame)
+	if !strings.Contains(a.CopyResult, "跳过同名文件 1 张") {
+		t.Fatalf("copy collision went unreported: %q", a.CopyResult)
 	}
 
-	a.destination = t.TempDir()
+	a.Destination = t.TempDir()
 	tt.ClickAt(center(first))
 	click("复制所选")
 	tt.ClickAt(center(second))
 	click("追加复制")
 	click("取消复制")
-	waitFor(func() bool { return a.task == "" }, tt.Frame)
-	if !strings.Contains(a.copyResult, "复制已取消") {
-		t.Fatalf("copy was not cancelled: %q", a.copyResult)
+	waitFor(func() bool { return a.Task == "" }, tt.Frame)
+	if !strings.Contains(a.CopyResult, "复制已取消") {
+		t.Fatalf("copy was not cancelled: %q", a.CopyResult)
 	}
-	pending := a.photos[1]
-	if _, err := os.Stat(filepath.Join(a.destination, pending.Date, pending.Name)); !os.IsNotExist(err) {
+	pending := a.Photos[1]
+	if _, err := os.Stat(filepath.Join(a.Destination, pending.Date, pending.Name)); !os.IsNotExist(err) {
 		t.Fatalf("queued photo ran after cancellation: %v", err)
 	}
 
 	click("搜索文件名")
 	tt.Type("NO_SUCH_PHOTO")
-	if len(a.filtered) != 0 || !tt.HasText("没有符合条件的照片") {
+	if len(a.Filtered) != 0 || !tt.HasText("没有符合条件的照片") {
 		t.Fatal("search did not filter the gallery")
 	}
 	tt.Key(ui.Cmd, ui.KeyA)
-	if a.query != "NO_SUCH_PHOTO" {
+	if a.Query != "NO_SUCH_PHOTO" {
 		t.Fatal("gallery shortcut interfered with search")
 	}
 	tt.Key(0, ui.KeyEscape)
-	if len(a.filtered) != 6 {
-		t.Fatalf("clearing search restored %d photos", len(a.filtered))
+	if len(a.Filtered) != 6 {
+		t.Fatalf("clearing search restored %d photos", len(a.Filtered))
 	}
 	click("10-25")
-	if len(a.filtered) != 1 || !a.selectedDates["2026-10-25"] {
-		t.Fatalf("date filter: %v, %d photos", a.selectedDates, len(a.filtered))
+	if len(a.Filtered) != 1 || !a.SelectedDates["2026-10-25"] {
+		t.Fatalf("date filter: %v, %d photos", a.SelectedDates, len(a.Filtered))
 	}
 	if err := tt.ClickWith(ui.Cmd, "10-26"); err != nil {
 		t.Fatal(err)
 	}
-	if len(a.filtered) != 6 || len(a.selectedDates) != 2 {
+	if len(a.Filtered) != 6 || len(a.SelectedDates) != 2 {
 		t.Fatal("Cmd-click did not add a second date")
 	}
 	click("10-25")
 	if err := tt.ClickWith(ui.Shift, "10-26"); err != nil {
 		t.Fatal(err)
 	}
-	if len(a.selectedDates) != 2 {
+	if len(a.SelectedDates) != 2 {
 		t.Fatal("Shift-click did not select the date range")
 	}
 	click("RAW")
-	if len(a.filtered) != 0 {
-		t.Fatalf("RAW filter included %d JPEGs", len(a.filtered))
+	if len(a.Filtered) != 0 {
+		t.Fatalf("RAW filter included %d JPEGs", len(a.Filtered))
 	}
-	a.destination = t.TempDir()
-	a.byDate = false
+	a.Destination = t.TempDir()
+	a.ByDate = false
 	if err := tt.RightClick("10-25"); err != nil {
 		t.Fatal(err)
 	}
 	if err := tt.ChooseMenuItem("导出所选 2 个日期"); err != nil {
 		t.Fatal(err)
 	}
-	if a.copyQueue == nil || a.copyQueue.total != 6 {
+	if a.CopyQueue == nil || a.CopyQueue.Total != 6 {
 		t.Fatal("date export did not queue every photo in both dates")
 	}
-	waitFor(func() bool { return a.task == "" }, tt.Frame)
-	for _, p := range a.photos {
-		if _, err := os.Stat(filepath.Join(a.destination, p.Date, p.Name)); err != nil {
+	waitFor(func() bool { return a.Task == "" }, tt.Frame)
+	for _, p := range a.Photos {
+		if _, err := os.Stat(filepath.Join(a.Destination, p.Date, p.Name)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	a.destination = t.TempDir()
+	a.Destination = t.TempDir()
 	if err := tt.RightClick("10-25"); err != nil {
 		t.Fatal(err)
 	}
 	if err := tt.ChooseMenuItem("导出 2026-10-25"); err != nil {
 		t.Fatal(err)
 	}
-	if a.copyQueue == nil || a.copyQueue.total != 1 {
+	if a.CopyQueue == nil || a.CopyQueue.Total != 1 {
 		t.Fatal("single-date export included photos from another date")
 	}
-	waitFor(func() bool { return a.task == "" }, tt.Frame)
-	entries, err := os.ReadDir(a.destination)
+	waitFor(func() bool { return a.Task == "" }, tt.Frame)
+	entries, err := os.ReadDir(a.Destination)
 	if err != nil || len(entries) != 1 || entries[0].Name() != "2026-10-25" {
 		t.Fatalf("single-date output: %v, %v", entries, err)
 	}
@@ -233,31 +236,31 @@ func TestNativeBrowserInteractions(t *testing.T) {
 }
 
 func TestGalleryScrollsBeyondItsVisibleItems(t *testing.T) {
-	a := newBrowser(context.Background(), nil)
+	a := state.New(context.Background(), nil)
 	for i := range 360 {
 		name := fmt.Sprintf("PHOTO-%03d.JPG", i)
-		a.photos = append(a.photos, server.Photo{ID: name, Name: name, Kind: "JPEG"})
+		a.Photos = append(a.Photos, server.Photo{ID: name, Name: name, Kind: "JPEG"})
 	}
-	a.applyFilters()
-	tt := ui.NewTester(a.view, 860, 580)
-	first, ok := tt.AccessByRole(ui.RoleListItem, a.photos[0].Name)
+	a.ApplyFilters()
+	tt := ui.NewTester(rootView(a), 860, 580)
+	first, ok := tt.AccessByRole(ui.RoleListItem, a.Photos[0].Name)
 	if !ok {
 		t.Fatal("initial gallery did not render its first photo")
 	}
-	last := a.photos[len(a.photos)-1].Name
+	last := a.Photos[len(a.Photos)-1].Name
 	if _, ok := tt.AccessByRole(ui.RoleListItem, last); ok {
 		t.Fatal("an off-screen photo was constructed")
 	}
 	tt.ClickAt(first.Bounds.X+16, first.Bounds.Y+20)
 	tt.Key(0, ui.KeyEnd)
-	if !a.isSelected(len(a.photos) - 1) {
+	if !a.IsSelected(len(a.Photos) - 1) {
 		t.Fatal("End did not select the last photo")
 	}
 	if item, ok := tt.AccessByRole(ui.RoleListItem, last); !ok || item.Bounds.H <= 0 {
 		t.Fatal("last photo was not brought into view")
 	}
 	tt.Key(ui.Cmd, ui.KeyA)
-	if len(a.selected) != len(a.photos) {
+	if len(a.Selected) != len(a.Photos) {
 		t.Fatal("Select All omitted off-screen photos")
 	}
 	tt.Key(0, ui.KeyHome)
@@ -269,7 +272,7 @@ func TestGalleryScrollsBeyondItsVisibleItems(t *testing.T) {
 	tt.Press(x, first.Bounds.Y+42)
 	tt.Move(x+26, y)
 	tt.Advance(200 * time.Millisecond)
-	if a.gallery.scroll.Y <= 14 {
+	if a.Gallery.Scroll.Y <= 14 {
 		t.Fatal("dragging to the bottom edge did not keep scrolling")
 	}
 	tt.Release(x+26, y)
@@ -310,20 +313,20 @@ func nativePhotoFixture(t *testing.T) string {
 func TestScanBatchesUpdateTheGalleryWithoutLosingSelection(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	a := newBrowser(ctx, server.New(t.TempDir()))
-	a.update = func(func()) {}
+	a := state.New(ctx, server.New(t.TempDir()))
+	a.Update = func(func()) {}
 	first := server.Photo{ID: "first", Name: "first.JPG", Taken: "2026-10-25 12:00:00", Date: "2026-10-25", Kind: "JPEG"}
 	next := server.Photo{ID: "next", Name: "next.JPG", Taken: "2026-10-26 12:00:00", Date: "2026-10-26", Kind: "JPEG"}
-	a.setLibrary(server.Result{Root: t.TempDir(), Photos: []server.Photo{first}})
-	a.task = "扫描照片"
-	tt := ui.NewTester(a.view, 860, 580)
+	a.SetLibrary(server.Result{Root: t.TempDir(), Photos: []server.Photo{first}})
+	a.Task = "扫描照片"
+	tt := ui.NewTester(rootView(a), 860, 580)
 	item, ok := tt.AccessByRole(ui.RoleListItem, first.Name)
 	if !ok {
 		t.Fatal("first batch was hidden during the scan")
 	}
 	x, y := item.Bounds.X+item.Bounds.W/2, item.Bounds.Y+item.Bounds.H/2
 	tt.Press(x, y)
-	a.appendScanPhotos([]server.Photo{next})
+	a.AppendScanPhotos([]server.Photo{next})
 	tt.Frame()
 	if _, ok := tt.AccessByRole(ui.RoleListItem, next.Name); ok {
 		t.Fatal("batch reordered the photos during pointer capture")
@@ -332,64 +335,64 @@ func TestScanBatchesUpdateTheGalleryWithoutLosingSelection(t *testing.T) {
 	if _, ok := tt.AccessByRole(ui.RoleListItem, next.Name); !ok {
 		t.Fatal("next batch did not become visible")
 	}
-	if len(a.selected) != 1 || !a.isSelected(0) || a.filtered[0] != 1 || a.filtered[a.cursor] != 0 {
-		t.Fatalf("adding a newer photo disrupted ordering or selection: %+v, %+v", a.filtered, a.selected)
+	if len(a.Selected) != 1 || !a.IsSelected(0) || a.Filtered[0] != 1 || a.Filtered[a.Cursor] != 0 {
+		t.Fatalf("adding a newer photo disrupted ordering or selection: %+v, %+v", a.Filtered, a.Selected)
 	}
 }
 
 func TestScanPlaceholdersReserveTheGridWithoutSelectingUnloadedPhotos(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	a := newBrowser(ctx, server.New(t.TempDir()))
-	a.update = func(func()) {}
-	a.setLibrary(server.Result{Root: t.TempDir()})
-	a.task = "扫描照片"
-	a.scanTotal = 360
-	tt := ui.NewTester(a.view, 860, 580)
-	if a.gallery.scroll.MaxY <= 0 || !tt.HasText("正在读取 0 / 360 张照片") {
+	a := state.New(ctx, server.New(t.TempDir()))
+	a.Update = func(func()) {}
+	a.SetLibrary(server.Result{Root: t.TempDir()})
+	a.Task = "扫描照片"
+	a.ScanTotal = 360
+	tt := ui.NewTester(rootView(a), 860, 580)
+	if a.Gallery.Scroll.MaxY <= 0 || !tt.HasText("正在读取 0 / 360 张照片") {
 		t.Fatal("the discovered total did not reserve a scrollable grid")
 	}
-	if len(a.filtered) != 0 {
+	if len(a.Filtered) != 0 {
 		t.Fatal("placeholder tiles appeared in the photo selection")
 	}
 
 	// Showing a ready photo in the grid must not shrink the scroll extent.
-	fullExtent := a.gallery.scroll.MaxY
-	a.appendScanPhotos([]server.Photo{{ID: "ready", Name: "ready.JPG", Kind: "JPEG",
+	fullExtent := a.Gallery.Scroll.MaxY
+	a.AppendScanPhotos([]server.Photo{{ID: "ready", Name: "ready.JPG", Kind: "JPEG",
 		Taken: "2026-10-26 12:00:00", Date: "2026-10-26"}})
 	tt.Frame()
-	if _, ok := tt.AccessByRole(ui.RoleListItem, "ready.JPG"); !ok || a.gallery.scroll.MaxY != fullExtent {
+	if _, ok := tt.AccessByRole(ui.RoleListItem, "ready.JPG"); !ok || a.Gallery.Scroll.MaxY != fullExtent {
 		t.Fatal("a ready photo changed the reserved grid size or remained hidden")
 	}
 	tt.Key(ui.Cmd, ui.KeyA)
-	if len(a.selected) != 1 || !a.isSelected(0) {
+	if len(a.Selected) != 1 || !a.IsSelected(0) {
 		t.Fatal("Select All did not select only the ready photo")
 	}
 
-	a.gallery.scroll.Y = fullExtent
+	a.Gallery.Scroll.Y = fullExtent
 	tt.Frame()
-	if a.gallery.scroll.Y != fullExtent {
+	if a.Gallery.Scroll.Y != fullExtent {
 		t.Fatal("placeholder rows could not be reached")
 	}
-	a.scanTotal = 0
+	a.ScanTotal = 0
 	tt.Frame()
-	if a.gallery.scroll.MaxY != 0 {
+	if a.Gallery.Scroll.MaxY != 0 {
 		t.Fatal("placeholder rows remained after scan completion")
 	}
 }
 
 func TestCopyStatusFitsOneRowAtMinimumWindowWidth(t *testing.T) {
-	a := newBrowser(context.Background(), nil)
-	a.destination = "/Volumes/Shared/Exports/One Very Long Folder Name/Another Long Destination Name"
-	tt := ui.NewTester(a.view, 860, 580)
+	a := state.New(context.Background(), nil)
+	a.Destination = "/Volumes/Shared/Exports/One Very Long Folder Name/Another Long Destination Name"
+	tt := ui.NewTester(rootView(a), 860, 580)
 	now := tt.Now()
-	q := &copyQueue{
-		started: now.Add(-2 * time.Second), total: 234, totalBytes: 128 << 20,
-		progress: server.Progress{Done: 9, BytesDone: 32 << 20, Transferred: 32 << 20},
+	q := &copyqueue.Queue{
+		Started: now.Add(-2 * time.Second), Total: 234, TotalBytes: 128 << 20,
+		Progress: server.Progress{Done: 9, BytesDone: 32 << 20, Transferred: 32 << 20},
 	}
-	q.recordSpeedSample(q.started, 0)
-	q.recordSpeedSample(now, q.progress.Transferred)
-	a.task, a.copyQueue = copyTask, q
+	q.RecordSpeedSample(q.Started, 0)
+	q.RecordSpeedSample(now, q.Progress.Transferred)
+	a.Task, a.CopyQueue = state.CopyTask, q
 	tt.Frame()
 
 	for _, tc := range []struct {
@@ -400,7 +403,7 @@ func TestCopyStatusFitsOneRowAtMinimumWindowWidth(t *testing.T) {
 		{1400, 920, "复制 · 9 / 234 张"},
 	} {
 		tt.SetSize(tc.width, tc.height)
-		labels := []string{a.destination, tc.count, "16.0 MB/s", "剩余约 6 秒", "取消复制"}
+		labels := []string{a.Destination, tc.count, "16.0 MB/s", "剩余约 6 秒", "取消复制"}
 		var centerY, right float32
 		for i, label := range labels {
 			rect, ok := tt.Find(label)
@@ -423,9 +426,9 @@ func TestCopyStatusFitsOneRowAtMinimumWindowWidth(t *testing.T) {
 }
 
 func TestHeaderFolderSwitchAndRightAlignedStatus(t *testing.T) {
-	a := newBrowser(context.Background(), nil)
-	a.status = "扫描完成 · 403 张照片 · 复用 403 张缓存"
-	tt := ui.NewTester(a.view, 1280, 820)
+	a := state.New(context.Background(), nil)
+	a.Status = "扫描完成 · 403 张照片 · 复用 403 张缓存"
+	tt := ui.NewTester(rootView(a), 1280, 820)
 
 	// No redundant left copy-destination button in the footer.
 	if _, ok := tt.Find("复制目标…"); ok {
@@ -445,17 +448,17 @@ func TestHeaderFolderSwitchAndRightAlignedStatus(t *testing.T) {
 		t.Fatalf("switch %+v should sit to the left of 复制所选 %+v in header", sw.Bounds, copyRect)
 	}
 
-	// Clicking the switch toggles a.byDate.
-	before := a.byDate
+	// Clicking the switch toggles a.ByDate.
+	before := a.ByDate
 	tt.ClickAt(sw.Bounds.X+sw.Bounds.W/2, sw.Bounds.Y+sw.Bounds.H/2)
-	if a.byDate == before {
-		t.Fatal("clicking 创建文件夹 switch did not toggle a.byDate")
+	if a.ByDate == before {
+		t.Fatal("clicking 创建文件夹 switch did not toggle a.ByDate")
 	}
 
 	// Footer status text sits flush to the right edge.
-	statusRect, ok := tt.Find(a.status)
+	statusRect, ok := tt.Find(a.Status)
 	if !ok {
-		t.Fatalf("missing footer status text %q", a.status)
+		t.Fatalf("missing footer status text %q", a.Status)
 	}
 	if rightGap := float32(1280) - (statusRect.X + statusRect.W); rightGap > 40 {
 		t.Fatalf("footer status text not flush right: gap=%.1f, rect=%+v", rightGap, statusRect)
@@ -463,19 +466,19 @@ func TestHeaderFolderSwitchAndRightAlignedStatus(t *testing.T) {
 }
 
 func TestThemeModeToggleAndShortcut(t *testing.T) {
-	a := newBrowser(context.Background(), nil)
-	tt := ui.NewTester(a.view, 1100, 720)
+	a := state.New(context.Background(), nil)
+	tt := ui.NewTester(rootView(a), 1100, 720)
 
 	// Starts following system appearance.
-	if a.theme != themeSystem || a.effectiveDark(false) || !a.effectiveDark(true) {
-		t.Fatalf("unexpected initial theme mode: %v", a.theme)
+	if a.Theme != theme.System || a.EffectiveDark(false) || !a.EffectiveDark(true) {
+		t.Fatalf("unexpected initial theme mode: %v", a.Theme)
 	}
 
 	if err := tt.Click("夜间模式"); err != nil {
 		t.Fatal(err)
 	}
-	if a.theme != themeDark || !a.effectiveDark(false) {
-		t.Fatalf("clicking dark toggle did not activate dark mode: %v", a.theme)
+	if a.Theme != theme.Dark || !a.EffectiveDark(false) {
+		t.Fatalf("clicking dark toggle did not activate dark mode: %v", a.Theme)
 	}
 	if info, ok := tt.AccessByRole(ui.RoleButton, "夜间模式"); !ok || !info.Checked {
 		t.Fatalf("dark toggle button was not marked pressed: %+v, ok=%v", info, ok)
@@ -484,17 +487,17 @@ func TestThemeModeToggleAndShortcut(t *testing.T) {
 	if err := tt.Click("浅色模式"); err != nil {
 		t.Fatal(err)
 	}
-	if a.theme != themeLight || a.effectiveDark(true) {
-		t.Fatalf("clicking light toggle did not activate light mode: %v", a.theme)
+	if a.Theme != theme.Light || a.EffectiveDark(true) {
+		t.Fatalf("clicking light toggle did not activate light mode: %v", a.Theme)
 	}
 
 	// Cmd+Shift+D toggles between Light and Dark mode.
 	tt.Key(ui.Super|ui.Shift, ui.KeyD)
-	if a.theme != themeDark {
-		t.Fatalf("shortcut did not toggle to dark mode: %v", a.theme)
+	if a.Theme != theme.Dark {
+		t.Fatalf("shortcut did not toggle to dark mode: %v", a.Theme)
 	}
 	tt.Key(ui.Super|ui.Shift, ui.KeyD)
-	if a.theme != themeLight {
-		t.Fatalf("shortcut did not toggle back to light mode: %v", a.theme)
+	if a.Theme != theme.Light {
+		t.Fatalf("shortcut did not toggle back to light mode: %v", a.Theme)
 	}
 }

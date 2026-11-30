@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"lightdesk/internal/server/platform"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,9 +22,10 @@ const (
 )
 
 type ScanUpdate struct {
-	Root   string
-	Total  int // -1 until directory discovery is complete
-	Photos []Photo
+	Root        string
+	Total       int // -1 until directory discovery is complete
+	Photos      []Photo
+	Directories []string // Sent once when directory discovery finishes.
 }
 
 func (l *Library) Scan(ctx context.Context, root string, progress func(Progress)) (Result, error) {
@@ -38,7 +40,7 @@ func ComparePhotos(a, b Photo) int {
 }
 
 // ScanWithUpdates reports the discovered total and publishes previewable batches.
-// The receiver owns each batch slice. Only a complete scan replaces the copy index.
+// The receiver owns the update slices. Only a complete scan replaces the copy index.
 func (l *Library) ScanWithUpdates(ctx context.Context, root string, progress func(Progress), onUpdate func(ScanUpdate)) (Result, error) {
 	l.scanMu.Lock()
 	defer l.scanMu.Unlock()
@@ -61,7 +63,7 @@ func (l *Library) ScanWithUpdates(ctx context.Context, root string, progress fun
 		return Result{}, errors.New("请选择文件夹")
 	}
 	result := Result{Root: root, Photos: []Photo{}, Warnings: []string{}}
-	scope := sourceIdentity(root, st)
+	scope := platform.SourceIdentity(root, st)
 
 	l.mu.Lock()
 	l.stagedRoot, l.staged = root, make(map[string]Photo)
@@ -72,6 +74,7 @@ func (l *Library) ScanWithUpdates(ctx context.Context, root string, progress fun
 		l.mu.Unlock()
 	}()
 	total := -1
+	directoriesSent := false
 	publish := func(batch []Photo) {
 		if onUpdate == nil || ctx.Err() != nil {
 			return
@@ -81,7 +84,12 @@ func (l *Library) ScanWithUpdates(ctx context.Context, root string, progress fun
 			l.staged[p.ID] = p
 		}
 		l.mu.Unlock()
-		onUpdate(ScanUpdate{Root: root, Total: total, Photos: slices.Clone(batch)})
+		update := ScanUpdate{Root: root, Total: total, Photos: slices.Clone(batch)}
+		if total >= 0 && !directoriesSent {
+			update.Directories = slices.Clone(result.Directories)
+			directoriesSent = true
+		}
+		onUpdate(update)
 	}
 
 	db, cacheErr := l.openCache(ctx)
@@ -113,9 +121,11 @@ func (l *Library) ScanWithUpdates(ctx context.Context, root string, progress fun
 			if path != root && strings.HasPrefix(d.Name(), ".") {
 				return filepath.SkipDir
 			}
+			result.Directories = append(result.Directories, path)
 			return nil
 		}
-		if d.Type()&os.ModeSymlink != 0 {
+		// AppleDouble sidecars can have a supported image extension.
+		if strings.HasPrefix(d.Name(), "._") || d.Type()&os.ModeSymlink != 0 {
 			return nil
 		}
 		kind := supported(d.Name())

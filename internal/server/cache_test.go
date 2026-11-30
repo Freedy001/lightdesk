@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"lightdesk/internal/server/platform"
 	"os"
 	"path/filepath"
 	"strings"
@@ -52,6 +53,50 @@ func TestIncrementalScanReusesOnlyUnchangedPhotos(t *testing.T) {
 	var rows int
 	if err := db.QueryRow("SELECT count(*) FROM photo_metadata").Scan(&rows); err != nil || rows != 1 {
 		t.Fatalf("removed photo persisted in index: %d rows, %v", rows, err)
+	}
+}
+
+func TestScanIgnoresPreviouslyIndexedAppleDouble(t *testing.T) {
+	l, before, _ := fixture(t)
+	ctx := context.Background()
+	photo := before.Photos[0]
+	sidecar := photo
+	sidecar.ID = "legacy-sidecar"
+	sidecar.Name = "._" + photo.Name
+	sidecar.Path = filepath.Join(before.Root, sidecar.Name)
+	sidecar.relativePath = sidecar.Name
+	sidecar.Size = 4096
+	if err := os.WriteFile(sidecar.Path, make([]byte, sidecar.Size), 0600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(sidecar.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sidecar.Modified = info.ModTime().UnixNano()
+	rootInfo, err := os.Stat(before.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := l.openCache(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := platform.SourceIdentity(before.Root, rootInfo)
+	err = saveMetadata(ctx, db, scope, []Photo{photo, sidecar}, map[string]bool{photo.ID: true, sidecar.ID: true}, true, time.Now())
+	db.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var published []Photo
+	after, err := New(l.cache).ScanWithUpdates(ctx, before.Root, func(Progress) {}, func(update ScanUpdate) {
+		published = append(published, update.Photos...)
+	})
+	if err != nil || after.CacheHits != 1 || len(after.Photos) != 1 || after.Photos[0].ID != photo.ID {
+		t.Fatalf("scan with a cached AppleDouble: photos=%v, hits=%d, error=%v", after.Photos, after.CacheHits, err)
+	}
+	if len(published) != 1 || published[0].ID != photo.ID {
+		t.Fatalf("published photos: %v", published)
 	}
 }
 

@@ -1,0 +1,158 @@
+package state
+
+import (
+	"lightdesk/internal/server"
+	"maps"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+)
+
+func (a *Browser) SetLibrary(result server.Result) {
+	a.ClosePreview()
+	a.Gallery.Drag = nil
+	a.Root, a.Warnings = result.Root, result.Warnings
+	a.Photos, a.ScanWaiting = nil, nil
+	a.ScanTotal = 0
+	a.Folders = NewFolderNavigation(result.Root, result.Directories)
+	a.SelectedDates, a.dateAnchor = nil, ""
+	a.Dates = a.Dates[:0]
+	a.dateCounts = make(map[string]int)
+	a.TotalBytes = 0
+	a.Selected = make(map[int]uint64)
+	a.SelectedBytes = 0
+	a.Gallery.Dates.Y = 0
+	a.Filtered = a.Filtered[:0]
+	a.Cursor, a.Anchor = -1, -1
+	a.Gallery.Scroll.Y = 0
+	a.Thumbnails.Reset(a.Ctx)
+	a.AppendScanPhotos(result.Photos)
+}
+
+func (a *Browser) matches(p server.Photo, query string) bool {
+	if a.SidebarTab == FoldersTab {
+		if folder := a.Folders.Selected; folder != "" && filepath.Dir(p.Path) != folder {
+			return false
+		}
+	} else if len(a.SelectedDates) > 0 && !a.SelectedDates[p.Date] {
+		return false
+	}
+	return (a.Kind == AllPhotos || a.Kind == RawPhotos && p.Kind == "RAW" ||
+		a.Kind == JPEGPhotos && p.Kind == "JPEG" ||
+		a.Kind == OtherPhotos && p.Kind != "RAW" && p.Kind != "JPEG") &&
+		(query == "" || strings.Contains(strings.ToLower(p.Name), query))
+}
+
+func (a *Browser) compareFiltered(i, j int) int {
+	order := server.ComparePhotos(a.Photos[i], a.Photos[j])
+	if a.Order == "最早优先" {
+		return -order
+	}
+	return order
+}
+
+func (a *Browser) ApplyFilters() {
+	a.Filtered = a.Filtered[:0]
+	query := strings.ToLower(strings.TrimSpace(a.Query))
+	for i, p := range a.Photos {
+		if a.matches(p, query) {
+			a.Filtered = append(a.Filtered, i)
+		}
+	}
+	slices.SortFunc(a.Filtered, a.compareFiltered)
+	a.Cursor, a.Anchor = -1, -1
+	a.Gallery.Scroll.Y = 0
+}
+
+func (a *Browser) AppendScanPhotos(photos []server.Photo) {
+	if len(photos) == 0 {
+		return
+	}
+	if a.Gallery.Drag != nil {
+		a.ScanWaiting = append(a.ScanWaiting, photos...)
+		return
+	}
+	start := len(a.Photos)
+	a.Photos = append(a.Photos, photos...)
+	var matches []int
+	query := strings.ToLower(strings.TrimSpace(a.Query))
+	for i, p := range photos {
+		a.dateCounts[p.Date]++
+		a.Folders.Counts[filepath.Dir(p.Path)]++
+		a.TotalBytes += p.Size
+		if a.matches(p, query) {
+			matches = append(matches, start+i)
+		}
+	}
+	a.Dates = a.Dates[:0]
+	for day, count := range a.dateCounts {
+		a.Dates = append(a.Dates, DateGroup{day, count})
+	}
+	sort.Slice(a.Dates, func(i, j int) bool { return a.Dates[i].Date > a.Dates[j].Date })
+
+	if len(matches) == 0 {
+		return
+	}
+	slices.SortFunc(matches, a.compareFiltered)
+	old := a.Filtered
+	if len(old) == 0 || a.compareFiltered(old[len(old)-1], matches[0]) <= 0 {
+		a.Filtered = append(old, matches...)
+		return
+	}
+	out := a.filterScratch[:0]
+	i, j := 0, 0
+	for i < len(old) && j < len(matches) {
+		if a.compareFiltered(old[i], matches[j]) <= 0 {
+			out = append(out, old[i])
+			i++
+		} else {
+			out = append(out, matches[j])
+			j++
+		}
+	}
+	out = append(out, old[i:]...)
+	out = append(out, matches[j:]...)
+	if a.Cursor >= 0 {
+		a.Cursor = slices.Index(out, old[a.Cursor])
+	}
+	if a.Anchor >= 0 {
+		a.Anchor = slices.Index(out, old[a.Anchor])
+	}
+	if a.Preview.Open {
+		a.Preview.At = slices.Index(out, a.Preview.Photo)
+	}
+	if a.Gallery.Scroll.Y > 0 && len(old) > 0 {
+		grid := a.GridLayout(a.Gallery.Width, a.GalleryTopInset())
+		stride := grid.H + GalleryGap
+		first := max(0, int((a.Gallery.Scroll.Y-grid.Top)/stride)) * grid.Cols
+		if first < len(old) {
+			pos := slices.Index(out, old[first])
+			a.Gallery.Scroll.Y += float32(pos/grid.Cols-first/grid.Cols) * stride
+		}
+	}
+	a.Filtered, a.filterScratch = out, old[:0]
+}
+
+func (a *Browser) SnapshotLibrary() func() {
+	previous := server.Result{Root: a.Root, Photos: a.Photos, Warnings: a.Warnings}
+	folders := a.Folders
+	dates, anchor, chosen := maps.Clone(a.SelectedDates), a.dateAnchor, maps.Clone(a.Selected)
+	bytes := a.SelectedBytes
+	scroll, datesScroll := a.Gallery.Scroll.Y, a.Gallery.Dates.Y
+	return func() {
+		a.SetLibrary(previous)
+		a.Folders = folders
+		a.SelectedDates, a.dateAnchor = dates, anchor
+		a.Selected, a.SelectedBytes = chosen, bytes
+		a.ApplyFilters()
+		a.Gallery.Scroll.Y, a.Gallery.Dates.Y = scroll, datesScroll
+	}
+}
+
+func (a *Browser) GalleryCount() int {
+	if !a.HasSidebarFilter() && a.Kind == AllPhotos && strings.TrimSpace(a.Query) == "" {
+		return max(a.ScanTotal, len(a.Filtered))
+	}
+	return len(a.Filtered)
+}

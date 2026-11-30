@@ -13,6 +13,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"lightdesk/internal/server/jpegorient"
+	"lightdesk/internal/server/platform"
 )
 
 type Photo struct {
@@ -41,6 +44,7 @@ type Progress struct {
 type Result struct {
 	Photos                   []Photo  `json:"photos"`
 	Root                     string   `json:"root"`
+	Directories              []string `json:"directories"`
 	Warnings                 []string `json:"warnings"`
 	CacheHits, MetadataReads int
 }
@@ -83,6 +87,14 @@ func supported(name string) string {
 		return "HEIC"
 	case ".png":
 		return "PNG"
+	case ".gif":
+		return "GIF"
+	case ".webp":
+		return "WebP"
+	case ".bmp":
+		return "BMP"
+	case ".tif", ".tiff":
+		return "TIFF"
 	}
 	return ""
 }
@@ -198,7 +210,7 @@ func (l *Library) Copy(ctx context.Context, ids []string, dest string, byDate bo
 			defer tmp.Close()
 			passes := passesByDir[real]
 			if passes == 0 {
-				passes = copyPasses(real)
+				passes = platform.CopyPasses(real)
 				passesByDir[real] = passes
 			}
 			var written, logical int64
@@ -323,23 +335,28 @@ func (l *Library) Copy(ctx context.Context, ids []string, dest string, byDate bo
 	return result, nil
 }
 
-// OpenPreview opens the image for a photo in the current scan. The caller closes it.
-func (l *Library) OpenPreview(ctx context.Context, id string) (*os.File, error) {
+func (l *Library) previewPhoto(id string) (string, Photo, bool) {
 	l.mu.RLock()
+	defer l.mu.RUnlock()
 	root := l.stagedRoot
 	p, ok := l.staged[id]
 	if !ok {
 		root = l.root
 		p, ok = l.photos[id]
 	}
-	l.mu.RUnlock()
+	return root, p, ok
+}
+
+// OpenPreview opens the image for a photo in the current scan. The caller closes it.
+func (l *Library) OpenPreview(ctx context.Context, id string) (*os.File, error) {
+	root, p, ok := l.previewPhoto(id)
 	if !ok {
 		return nil, os.ErrNotExist
 	}
 	if e := ctx.Err(); e != nil {
 		return nil, e
 	}
-	if p.Kind == "JPEG" || p.Kind == "PNG" {
+	if p.Kind != "RAW" && p.Kind != "HEIC" {
 		return source(root, p)
 	}
 	// A registered photo's cache is independent of camera I/O and worker slots.
@@ -391,7 +408,7 @@ func (l *Library) OpenPreview(ctx context.Context, id string) (*os.File, error) 
 	tmp.Close()
 	defer os.Remove(name)
 	if len(data) > 0 {
-		data, e = orientJPEG(data, p.Orientation)
+		data, e = jpegorient.OrientJPEG(data, p.Orientation)
 		if e == nil {
 			e = os.WriteFile(name, data, 0600)
 		}

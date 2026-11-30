@@ -1,0 +1,169 @@
+package gallery
+
+import (
+	"github.com/egoist/mygo/ui"
+	"lightdesk/internal/ui/format"
+	"lightdesk/internal/ui/icons"
+	"lightdesk/internal/ui/state"
+	"lightdesk/internal/ui/theme"
+	"time"
+)
+
+func absFloat32(v float32) float32 {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
+func shimmerGradient(base, hi ui.Color, phase float32) ui.LinearGradient {
+	center := -0.35 + phase*1.70
+	left := max(float32(0), min(float32(1), center-0.28))
+	mid := max(float32(0), min(float32(1), center))
+	right := max(float32(0), min(float32(1), center+0.28))
+	return ui.LinearGradient{
+		Angle: 115,
+		Oklab: true,
+		Stops: []ui.GradientStop{
+			{Color: base, At: 0},
+			{Color: base, At: left},
+			{Color: hi, At: mid},
+			{Color: base, At: right},
+			{Color: base, At: 1},
+		},
+	}
+}
+
+func placeholderCard(c *ui.Context, p theme.Palette, bounds ui.Rect) {
+	card := ui.Column(c).Absolute().Left(bounds.X).Top(bounds.Y).Size(bounds.W, bounds.H).
+		Padding(7).Gap(7).Radius(14).Background(p.CardBg).Border(1, p.CardBorder).
+		Shadow(0, 2, 10, 0, p.CardShadow).
+		AccessHidden(true)
+	phase := card.Loop("shimmer", 1350*time.Millisecond, ui.Linear)
+	grad := shimmerGradient(p.ShimmerBase, p.ShimmerHi, phase)
+	card.Children(func() {
+		ui.Box(c).FillWidth().Grow(1).Radius(9).LinearGradient(grad)
+		ui.Box(c).WidthPercent(56).Height(10).Radius(5).LinearGradient(grad)
+		ui.Box(c).WidthPercent(38).Height(8).Radius(4).Background(p.ShimmerBase)
+	})
+}
+
+func photoCard(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, pos int, bounds ui.Rect, focused bool) {
+	i := a.Filtered[pos]
+	photo := a.Photos[i]
+	selected := a.IsSelected(i)
+
+	card := ui.Column(c.Key(photo.ID)).Absolute().Left(bounds.X).Top(bounds.Y).
+		Size(bounds.W, bounds.H).Padding(7).Gap(6).Radius(14).Clip().
+		Cursor(ui.CursorPointer).
+		Role(ui.RoleListItem).Label(photo.Name).PositionInSet(pos+1, len(a.Filtered)).
+		AccessSelected(selected).
+		OnClick(func() { a.SelectPhoto(pos, 0) })
+
+	hovered := card.Hovered() && a.Gallery.Drag == nil
+	bg, border := p.CardBg, p.CardBorder
+	borderW := float32(1)
+	if selected {
+		bg, border = p.CardSelected, t.Accent
+		borderW = 1.5
+		card.Shadow(0, 6, 20, 0, t.Accent.Alpha(0.24))
+	} else if focused && pos == a.Cursor {
+		bg, border = p.CardHoverBg, t.Accent.Alpha(0.85)
+		borderW = 1.5
+		card.Shadow(0, 6, 18, 0, p.CardHoverShd)
+	} else if hovered {
+		bg, border = p.CardHoverBg, p.CardHoverBdr
+		card.Shadow(0, 10, 24, 0, p.CardHoverShd)
+	} else {
+		card.Shadow(0, 2, 10, 0, p.CardShadow)
+	}
+	card.Background(bg).Border(borderW, border).
+		InsetShadow(0, 1, 0, 0, p.CardInsetHi).
+		Transition(theme.ColorEase)
+
+	// Silky GPU-only spring lift on hover (suppressed while dragging state.Marquee)
+	pose := ui.Pose{}
+	if hovered {
+		pose = ui.Pose{Y: -3, Scale: 1.012}
+	}
+	card.AnimatePose(pose, ui.Snappy)
+
+	card.Children(func() {
+		// Photo thumbnail frame
+		item, ready := a.Thumbnails.Lookup(photo.ID)
+		thumbBox := ui.Box(c).FillWidth().Grow(1).MinHeight(0).Center().Clip().Radius(9)
+		switch {
+		case item.Bitmap != nil:
+			thumbBox.Background(p.PhotoBg)
+		case ready:
+			thumbBox.Background(p.ShimmerBase)
+		default:
+			phase := thumbBox.Loop("thumb-shimmer", 1350*time.Millisecond, ui.Linear)
+			thumbBox.LinearGradient(shimmerGradient(p.ShimmerBase, p.ShimmerHi, phase))
+		}
+		thumbBox.Children(func() {
+			if item.Bitmap != nil {
+				img := ui.Image(c, item.Bitmap).Fill().Fit(ui.Contain)
+				shown := ui.Local(img, "thumb-shown", func() bool { return false })
+				imgPose := ui.Pose{}
+				if !*shown {
+					imgPose, *shown = ui.Pose{Scale: 0.97, Fade: 0.65}, true
+					c.Invalidate()
+				}
+				img.AnimatePose(imgPose, ui.Smooth)
+			} else if ready {
+				ui.Text(c, "无可用预览").FontSize(11.5).TextColor(t.TextMuted)
+			} else {
+				// Subtle theme-matched loading emblem breathing over the light/dark shimmer wave
+				pulse := thumbBox.Loop("thumb-pulse", 1350*time.Millisecond, ui.EaseInOut)
+				alpha := float32(0.22 + 0.24*(1-absFloat32(1-2*pulse)))
+				emblemCol := ui.RGBA(100, 116, 139, alpha)
+				if p.Dark {
+					emblemCol = ui.RGBA(203, 213, 225, alpha*0.85)
+				}
+				ui.Icon(c, icons.Mountain).FontSize(22).TextColor(emblemCol)
+			}
+
+			// Translucent glass selection checkbox pill (top-right so top-left state.Marquee press stays unobstructed)
+			checked := selected
+			cbBg := ui.RGBA(24, 24, 26, 0.58)
+			if !p.Dark {
+				cbBg = ui.RGBA(255, 255, 255, 0.84)
+			}
+			if selected {
+				cbBg = t.Accent.Alpha(0.24)
+			}
+			ui.Checkbox(c, &checked, "").Absolute().Top(6).Right(6).Padding(3).Radius(7).
+				Background(cbBg).Border(1, ui.RGBA(255, 255, 255, 0.25)).
+				Label("选择 " + photo.Name).
+				// Leave the checkbox's pointer interaction to the native control.
+				HandleInput(func(ui.InputEvent) bool { return false }).
+				OnChange(func() { a.SetSelected(i, checked) })
+		})
+
+		// Card metadata footer
+		ui.Column(c).FillWidth().Gap(2).Padding(0, 2).Children(func() {
+			ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+				ui.Text(c, photo.Name).Grow(1).MinWidth(0).FontSize(12.5).FontWeight(600).SingleLine()
+				kindBg, kindFg := p.PillBg, p.PillText
+				switch photo.Kind {
+				case "RAW":
+					kindBg, kindFg = p.RawBg, p.RawText
+				case "JPEG":
+					kindBg, kindFg = p.JpegBg, p.JpegText
+				}
+				ui.Box(c).Padding(1.5, 5.5).Radius(5).Background(kindBg).Children(func() {
+					ui.Text(c, photo.Kind).FontSize(9.5).Bold().TextColor(kindFg)
+				})
+			})
+			taken := photo.Taken[:min(16, len(photo.Taken))]
+			if photo.DateSource == "文件修改时间" {
+				taken += " *"
+			}
+			ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+				ui.Text(c, taken).Grow(1).MinWidth(0).SingleLine().FontSize(10.5).TextColor(t.TextMuted)
+				ui.Text(c, format.Bytes(photo.Size)).FontSize(10.5).TextColor(t.TextMuted)
+			})
+		})
+	})
+}

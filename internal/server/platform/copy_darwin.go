@@ -1,4 +1,4 @@
-package server
+package platform
 
 import (
 	"bytes"
@@ -6,7 +6,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func copyPasses(path string) int64 {
+func CopyPasses(path string) int64 {
 	var fs unix.Statfs_t
 	if unix.Statfs(path, &fs) == nil {
 		switch string(bytes.TrimRight(fs.Fstypename[:], "\x00")) {

@@ -1,4 +1,4 @@
-package server
+package jpegorient
 
 import (
 	"bytes"
@@ -12,7 +12,7 @@ func TestAllEXIFOrientations(t *testing.T) {
 	var original bytes.Buffer
 	jpeg.Encode(&original, image.NewRGBA(image.Rect(0, 0, 12, 18)), nil)
 	for o := 2; o <= 8; o++ {
-		data, e := orientJPEG(original.Bytes(), o)
+		data, e := OrientJPEG(original.Bytes(), o)
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -24,7 +24,7 @@ func TestAllEXIFOrientations(t *testing.T) {
 		if e != nil || before.Bounds() != after.Bounds() {
 			t.Fatalf("JPEG data changed: %v", e)
 		}
-		twice, e := orientJPEG(data, o)
+		twice, e := OrientJPEG(data, o)
 		if e != nil || !bytes.Equal(data, twice) {
 			t.Fatalf("orientation %d: duplicated EXIF", o)
 		}
@@ -32,7 +32,7 @@ func TestAllEXIFOrientations(t *testing.T) {
 			t.Fatal("JPEG image data was recompressed")
 		}
 	}
-	if _, e := orientJPEG([]byte("bad"), 6); e == nil {
+	if _, e := OrientJPEG([]byte("bad"), 6); e == nil {
 		t.Fatal("accepted non-JPEG")
 	}
 }

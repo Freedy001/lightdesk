@@ -1,4 +1,4 @@
-package server
+package jpegorient
 
 import (
 	"bytes"
@@ -8,7 +8,7 @@ import (
 // Give the embedded JPEG a tiny EXIF orientation header. Browsers apply it
 // during decoding, avoiding a lossy full JPEG decode/rotate/re-encode per photo.
 // Replace any existing EXIF block so there is exactly one orientation source.
-func orientJPEG(data []byte, orientation int) ([]byte, error) {
+func OrientJPEG(data []byte, orientation int) ([]byte, error) {
 	if orientation < 2 || orientation > 8 {
 		return data, nil
 	}
