@@ -30,7 +30,7 @@ func gridThumbnailCachePath(cacheDir, kind, id string, diskSide int) string {
 	}
 	prefix := "grid-thumbnail-v1"
 	if kind == "JPEG" && diskSide == GridThumbnailCacheSide {
-		// Preserve compatibility with existing cached JPEG thumbnails on disk.
+		// Share the canonical 512px cache entry with JPEGThumbnail.
 		prefix = "jpeg-thumbnail-v1"
 	}
 	digest := sha256.Sum256(fmt.Appendf(nil, "%s|%d|%s", prefix, diskSide, id))
@@ -53,7 +53,7 @@ func (l *Library) GridThumbnail(ctx context.Context, id string, maxSide int) (*i
 	}
 
 	diskSide := max(GridThumbnailCacheSide, maxSide)
-	cacheFile := gridThumbnailCachePath(l.cache, photo.Kind, id, diskSide)
+	cacheFile := gridThumbnailCachePath(l.imageCache, photo.Kind, id, diskSide)
 	if cacheFile != "" {
 		if data, err := os.ReadFile(cacheFile); err == nil {
 			if rgba := decodeThumbnailRGBA(data, maxSide); rgba != nil {
@@ -133,8 +133,8 @@ func (l *Library) readThumbnailSource(ctx context.Context, root string, photo Ph
 		defer f.Close()
 		return readFileSized(f, 0)
 	}
-	if photo.Kind == "HEIC" && l.cache != "" {
-		if data, err := os.ReadFile(filepath.Join(l.cache, photo.ID+".jpg")); err == nil && len(data) > 0 {
+	if photo.Kind == "HEIC" && l.imageCache != "" {
+		if data, err := os.ReadFile(l.previewCachePath(photo.ID)); err == nil && len(data) > 0 {
 			return data, nil
 		}
 	}
@@ -167,8 +167,8 @@ func (l *Library) JPEGThumbnail(ctx context.Context, id string, maxSide int) (im
 	// Photo IDs include the source, relative path, file size and modification
 	// time. Use a distinct key so grid images never replace full previews.
 	digest := sha256.Sum256(fmt.Appendf(nil, "jpeg-thumbnail-v1|%d|%s", maxSide, id))
-	cacheFile := filepath.Join(l.cache, fmt.Sprintf("%x.jpg", digest))
-	if l.cache != "" {
+	cacheFile := filepath.Join(l.imageCache, fmt.Sprintf("%x.jpg", digest))
+	if l.imageCache != "" {
 		if data, err := os.ReadFile(cacheFile); err == nil {
 			if thumbnail := decodeThumbnailRGBA(data, maxSide); thumbnail != nil {
 				return thumbnail, ctx.Err()
@@ -198,7 +198,7 @@ func (l *Library) JPEGThumbnail(ctx context.Context, id string, maxSide int) (im
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if l.cache != "" {
+	if l.imageCache != "" {
 		writeJPEGThumbnail(cacheFile, thumbnailData, thumbnail)
 	}
 	return thumbnail, nil

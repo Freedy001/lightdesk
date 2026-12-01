@@ -353,7 +353,7 @@ func (l *Library) MoveFiles(ctx context.Context, ids []string, targetDir string)
 		l.mu.Unlock()
 		if l.cache != "" {
 			for _, m := range result.Moved {
-				_ = os.Rename(filepath.Join(l.cache, m.OldID+".jpg"), filepath.Join(l.cache, m.Photo.ID+".jpg"))
+				_ = os.Rename(l.previewCachePath(m.OldID), l.previewCachePath(m.Photo.ID))
 			}
 			if db, err := l.openCache(ctx); err == nil {
 				defer db.Close()

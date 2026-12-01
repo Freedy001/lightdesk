@@ -120,8 +120,19 @@ func TestCacheExpirationRemovesOldRowsAndPreviews(t *testing.T) {
 	}
 	db.Close()
 
+	images := filepath.Join(l.cache, "images")
+	if err := os.Mkdir(images, 0700); err != nil {
+		t.Fatal(err)
+	}
+	flat := filepath.Join(l.cache, strings.Repeat("a", 64)+".jpg")
+	if err := os.WriteFile(flat, []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(flat, expired, expired); err != nil {
+		t.Fatal(err)
+	}
 	for i, name := range []string{strings.Repeat("a", 64) + ".jpg", "preview-123.jpg", strings.Repeat("b", 64) + ".jpg", "unrelated.jpg"} {
-		path := filepath.Join(l.cache, name)
+		path := filepath.Join(images, name)
 		if err := os.WriteFile(path, []byte("fixture"), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -137,10 +148,13 @@ func TestCacheExpirationRemovesOldRowsAndPreviews(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i, name := range []string{strings.Repeat("a", 64) + ".jpg", "preview-123.jpg", strings.Repeat("b", 64) + ".jpg", "unrelated.jpg"} {
-		_, err := os.Stat(filepath.Join(l.cache, name))
+		_, err := os.Stat(filepath.Join(images, name))
 		if i < 2 && !errors.Is(err, os.ErrNotExist) || i >= 2 && err != nil {
 			t.Errorf("unexpected retention of %q: %v", name, err)
 		}
+	}
+	if _, err := os.Stat(flat); err != nil {
+		t.Fatalf("image cleanup touched the database directory: %v", err)
 	}
 	db, err = l.openCache(ctx)
 	if err != nil {

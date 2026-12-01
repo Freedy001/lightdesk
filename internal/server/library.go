@@ -61,6 +61,7 @@ type Library struct {
 	mu            sync.RWMutex
 	photos        map[string]Photo
 	root, cache   string
+	imageCache    string
 	photoSource   PhotoSource
 	staged        map[string]Photo
 	stagedRoot    string
@@ -70,9 +71,14 @@ type Library struct {
 }
 
 func New(cache string) *Library {
+	var imageCache string
+	if cache != "" {
+		imageCache = filepath.Join(cache, "images")
+	}
 	return &Library{
 		photos:        map[string]Photo{},
 		cache:         cache,
+		imageCache:    imageCache,
 		previewSlots:  make(chan struct{}, 2),
 		thumbGenSlots: make(chan struct{}, 4),
 	}
@@ -355,6 +361,10 @@ func (l *Library) previewPhoto(id string) (string, Photo, bool) {
 	return root, p, ok
 }
 
+func (l *Library) previewCachePath(id string) string {
+	return filepath.Join(l.imageCache, id+".jpg")
+}
+
 // OpenPreview opens the image for a photo in the current scan. The caller closes it.
 func (l *Library) OpenPreview(ctx context.Context, id string) (*os.File, error) {
 	root, p, ok := l.previewPhoto(id)
@@ -367,8 +377,11 @@ func (l *Library) OpenPreview(ctx context.Context, id string) (*os.File, error) 
 	if p.Kind != "RAW" && p.Kind != "HEIC" {
 		return source(root, p)
 	}
+	if l.imageCache == "" {
+		return nil, errors.New("图片缓存目录未设置")
+	}
 	// A registered photo's cache is independent of camera I/O and worker slots.
-	output := filepath.Join(l.cache, p.ID+".jpg")
+	output := l.previewCachePath(p.ID)
 	if f, e := os.Open(output); e == nil {
 		return f, nil
 	}
@@ -386,7 +399,7 @@ func (l *Library) OpenPreview(ctx context.Context, id string) (*os.File, error) 
 		return nil, e
 	}
 	src.Close()
-	if e = os.MkdirAll(l.cache, 0700); e != nil {
+	if e = os.MkdirAll(l.imageCache, 0700); e != nil {
 		return nil, e
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -408,7 +421,7 @@ func (l *Library) OpenPreview(ctx context.Context, id string) (*os.File, error) 
 	if e = ctx.Err(); e != nil {
 		return nil, e
 	}
-	tmp, e := os.CreateTemp(l.cache, "preview-*.jpg")
+	tmp, e := os.CreateTemp(l.imageCache, "preview-*.jpg")
 	if e != nil {
 		return nil, e
 	}

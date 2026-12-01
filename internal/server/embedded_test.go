@@ -36,9 +36,17 @@ func TestEmbeddedPreviewBoundsAndCache(t *testing.T) {
 	l := New(t.TempDir())
 	l.root = filepath.Dir(path)
 	l.photos[p.ID] = p
+	flat := []byte("old flat preview")
+	if err := os.WriteFile(filepath.Join(l.cache, p.ID+".jpg"), flat, 0600); err != nil {
+		t.Fatal(err)
+	}
 	first, err := previewBytes(l, p.ID)
 	if err != nil {
 		t.Fatalf("initial preview: %v", err)
+	}
+	saved, err := os.ReadFile(filepath.Join(l.cache, "images", p.ID+".jpg"))
+	if err != nil || bytes.Equal(first, flat) || !bytes.Equal(saved, first) {
+		t.Fatalf("preview was not generated in the image cache: %v", err)
 	}
 	// A warm cache must not reopen the camera or wait for extraction workers.
 	os.Remove(path)

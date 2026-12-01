@@ -17,6 +17,7 @@ import (
 
 const CacheRetentionDays = 30
 
+//goland:noinspection all
 const cacheSchema = `
 CREATE TABLE IF NOT EXISTS photo_metadata (
 	source TEXT NOT NULL,
@@ -62,6 +63,7 @@ func (l *Library) openCache(ctx context.Context) (*sql.DB, error) {
 	return db, nil
 }
 
+//goland:noinspection all
 func loadMetadata(ctx context.Context, db *sql.DB, scope string, cutoff time.Time) (map[string]metadataRow, error) {
 	rows, err := db.QueryContext(ctx, `SELECT path, size, modified, taken, date_source, orientation,
 		preview_start, preview_length FROM photo_metadata WHERE source=? AND last_seen>?`, scope, cutoff.Unix())
@@ -85,6 +87,7 @@ func loadMetadata(ctx context.Context, db *sql.DB, scope string, cutoff time.Tim
 	return info, rows.Err()
 }
 
+//goland:noinspection all
 func saveMetadata(ctx context.Context, db *sql.DB, scope string, photos []Photo, valid map[string]bool, complete bool, now time.Time) error {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
@@ -118,7 +121,7 @@ func saveMetadata(ctx context.Context, db *sql.DB, scope string, photos []Photo,
 
 // PruneCache removes expired metadata and previews from the local app cache.
 func (l *Library) PruneCache(ctx context.Context, cutoff time.Time) error {
-	if _, err := os.Stat(l.cache); errors.Is(err, os.ErrNotExist) {
+	if l.cache == "" {
 		return nil
 	}
 	var indexErr error
@@ -137,7 +140,10 @@ func (l *Library) PruneCache(ctx context.Context, cutoff time.Time) error {
 		indexErr = err
 	}
 
-	dir, err := os.Open(l.cache)
+	dir, err := os.Open(l.imageCache)
+	if errors.Is(err, os.ErrNotExist) {
+		return indexErr
+	}
 	if err != nil {
 		return errors.Join(indexErr, err)
 	}
@@ -154,7 +160,7 @@ func (l *Library) PruneCache(ctx context.Context, cutoff time.Time) error {
 			}
 			info, err := entry.Info()
 			if err == nil && !info.ModTime().After(cutoff) {
-				err = os.Remove(filepath.Join(l.cache, entry.Name()))
+				err = os.Remove(filepath.Join(l.imageCache, entry.Name()))
 			}
 			if fileErr == nil && err != nil && !errors.Is(err, os.ErrNotExist) {
 				fileErr = err

@@ -2,6 +2,8 @@ package ui
 
 import (
 	"context"
+	"fmt"
+	"path/filepath"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -12,18 +14,18 @@ import (
 )
 
 // Run opens the photo browser and waits for its background jobs on exit.
-func Run(lib *server.Library) error {
+func Run() error {
+	dir, err := usersettings.Dir()
+	if err != nil {
+		return fmt.Errorf("无法访问应用数据目录：%w", err)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	app := state.New(ctx, lib)
+	app := state.New(ctx, server.New(filepath.Join(dir, "cache")))
 	mygo.App.SetName(state.AppName)
-	if dir, err := usersettings.Dir(state.AppName); err != nil {
-		app.Status = "无法访问应用设置 · " + err.Error()
-	} else {
-		mygo.App.SetPath(mygo.PathUserData, dir)
-		if err := app.LoadUserData(dir); err != nil {
-			app.Status = "无法读取应用设置 · " + err.Error()
-		}
+	mygo.App.SetPath(mygo.PathUserData, dir)
+	if err := app.LoadUserData(dir); err != nil {
+		app.Status = "无法读取应用设置 · " + err.Error()
 	}
 	mygo.Theme.SetSource(app.Theme.Source())
 	mygo.App.WhenReady(func() {
@@ -47,7 +49,7 @@ func Run(lib *server.Library) error {
 			}
 		})
 	})
-	err := mygo.App.Run()
+	err = mygo.App.Run()
 	cancel()
 	app.Jobs.Wait()
 	app.ClosePhotoSearch()

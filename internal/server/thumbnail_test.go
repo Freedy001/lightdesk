@@ -16,6 +16,7 @@ import (
 
 func TestJPEGThumbnailDiskCache(t *testing.T) {
 	root, cache := t.TempDir(), t.TempDir()
+	images := filepath.Join(cache, "images")
 	original := filepath.Join(root, "photo.jpg")
 	if err := os.WriteFile(original, jpegThumbnailFixture(t), 0600); err != nil {
 		t.Fatal(err)
@@ -45,9 +46,12 @@ func TestJPEGThumbnailDiskCache(t *testing.T) {
 	lib := New(cache)
 	photo := scan(lib)
 	checkThumbnail(lib, photo.ID)
-	cached, err := filepath.Glob(filepath.Join(cache, "*.jpg"))
+	cached, err := filepath.Glob(filepath.Join(images, "*.jpg"))
 	if err != nil || len(cached) != 1 {
 		t.Fatalf("expected one cached thumbnail, got %v (%v)", cached, err)
+	}
+	if flat, err := filepath.Glob(filepath.Join(cache, "*.jpg")); err != nil || len(flat) != 0 {
+		t.Fatalf("found JPEGs alongside the databases: %v (%v)", flat, err)
 	}
 	oldTime := time.Unix(1000, 0)
 	if err := os.Chtimes(cached[0], oldTime, oldTime); err != nil {
@@ -92,7 +96,7 @@ func TestJPEGThumbnailDiskCache(t *testing.T) {
 	if err := reopened.PruneCache(t.Context(), time.Now().AddDate(0, 0, -CacheRetentionDays)); err != nil {
 		t.Fatal(err)
 	}
-	cached, err = filepath.Glob(filepath.Join(cache, "*.jpg"))
+	cached, err = filepath.Glob(filepath.Join(images, "*.jpg"))
 	if err != nil || len(cached) != 1 {
 		t.Fatalf("expected only the current thumbnail after pruning, got %v (%v)", cached, err)
 	}
@@ -134,6 +138,7 @@ func pngThumbnailFixture(t *testing.T) []byte {
 
 func TestGridThumbnailUnifiedCacheAndSourceIndependence(t *testing.T) {
 	root, cache := t.TempDir(), t.TempDir()
+	images := filepath.Join(cache, "images")
 	jpgPath := filepath.Join(root, "photo.jpg")
 	pngPath := filepath.Join(root, "moon.png")
 	if err := os.WriteFile(jpgPath, jpegThumbnailFixture(t), 0600); err != nil {
@@ -163,7 +168,7 @@ func TestGridThumbnailUnifiedCacheAndSourceIndependence(t *testing.T) {
 		}
 	}
 
-	cachedFiles, err := filepath.Glob(filepath.Join(cache, "*.jpg"))
+	cachedFiles, err := filepath.Glob(filepath.Join(images, "*.jpg"))
 	if err != nil || len(cachedFiles) != 2 {
 		t.Fatalf("expected 2 cached thumbnails (JPEG + PNG), got %v (%v)", cachedFiles, err)
 	}
@@ -203,7 +208,7 @@ func TestGridThumbnailUnifiedCacheAndSourceIndependence(t *testing.T) {
 	if err := lib.PruneCache(t.Context(), time.Now().AddDate(0, 0, -CacheRetentionDays)); err != nil {
 		t.Fatal(err)
 	}
-	remaining, err := filepath.Glob(filepath.Join(cache, "*.jpg"))
+	remaining, err := filepath.Glob(filepath.Join(images, "*.jpg"))
 	if err != nil || len(remaining) != 0 {
 		t.Fatalf("expected all expired grid thumbnails pruned, remaining=%v (%v)", remaining, err)
 	}

@@ -44,8 +44,9 @@ go tool mygo build -skip-dmg
 - 来源文件只读。扫描跳过隐藏目录和符号链接，支持 JPEG、PNG、GIF、WebP、BMP、TIFF、HEIC/HEIF、ARW 和 DNG。GIF 预览显示首帧。
 - 同名目标一律跳过。目标目录须在当前来源之外，日期子目录不能通过符号链接指向其他位置。
 - 复制分块执行。失败或取消时清理当前未完成文件，已完成的文件保留。优先通过硬链接原子发布。FAT/exFAT 使用独占创建，强制结束进程可能留下未完成文件。
-- 本地缓存目录为 `~/Library/Caches/a7c-browser/`。扫描索引保存到 SQLite，文件大小及修改时间相同的照片复用拍摄元数据。JPG 网格缩略图、RAW 和 HEIC 预览也保存在此目录。macOS 使用 Image I/O 生成 JPG 缩略图，ARW 优先直接读取已索引的内嵌 JPEG。
-- 缓存保留 30 天，期限由 `internal/server/cache.go` 中的 `CacheRetentionDays` 定义。每次启动自动清理过期项。扫描索引按最近一次成功纳入扫描的时间计，预览按生成时间计。
+- macOS 的应用数据目录为 `~/Library/Application Support/lightdesk/`。外观、最近来源、窗口状态和模型包位置保存在这里。扫描索引 `index.sqlite3` 和向量库 `vectors.sqlite3` 保存在 `cache/`，JPG 网格缩略图及 RAW、HEIC 预览保存在 `cache/images/`。
+- 扫描索引按文件大小与修改时间复用拍摄元数据。macOS 使用 Image I/O 生成 JPG 缩略图，ARW 优先直接读取已索引的内嵌 JPEG。
+- 扫描元数据和图片缓存保留 30 天，期限由 `internal/server/cache.go` 中的 `CacheRetentionDays` 定义。每次启动自动清理过期项。扫描元数据按最近一次成功纳入扫描的时间计，图片按生成时间计。
 - 更换设备或添加照片后可手动重新扫描。
 
 ## 验证

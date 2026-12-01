@@ -6,20 +6,13 @@ import (
 	"path/filepath"
 )
 
-// Dir returns (creating if needed) the per-user data directory for the app,
-// falling back to a legacy directory when only that one exists.
-func Dir(appName string) (string, error) {
+// Dir returns the Lightdesk data directory, creating it if needed.
+func Dir() (string, error) {
 	config, err := os.UserConfigDir()
 	if err != nil {
 		return "", err
 	}
-	dir := filepath.Join(config, appName)
-	if _, err := os.Stat(dir); os.IsNotExist(err) {
-		legacy := filepath.Join(config, "A7C Browser")
-		if info, err := os.Stat(legacy); err == nil && info.IsDir() {
-			dir = legacy
-		}
-	}
+	dir := filepath.Join(config, "lightdesk")
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return "", err
 	}
