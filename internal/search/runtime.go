@@ -15,6 +15,8 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,11 +32,24 @@ const (
 	embedSuffix      = "<|im_end|>\n<|im_start|>assistant\n"
 )
 
+type runtimeConfig struct {
+	ServerPath         string
+	Accel              AccelMode
+	Dimensions         int
+	EmbedSide          int
+	RerankSide         int
+	Embedding          modelFiles
+	Reranker           *modelFiles
+	RerankEnabled      bool
+	RerankTemplateFile string
+}
+
 type Runtime struct {
-	pack       modelPack
+	cfg        runtimeConfig
 	version    string
 	lane       chan struct{}
 	pressure   atomic.Int32
+	rerankOn   atomic.Bool
 	client     *http.Client
 	closed     bool
 	embed      *modelProcess
@@ -44,24 +59,84 @@ type Runtime struct {
 	idleUntil  time.Time
 }
 
-func newRuntime(pack modelPack) *Runtime {
-	signature := fmt.Sprintf("%s|%s|%s|%s|%s|%s|last|l2|float32|%d|srgb-jpeg90-upright-%d|template-v1",
-		pack.LlamaCPP, pack.Server.SHA256, pack.Embedding.Weights.SHA256, pack.Embedding.Projector.SHA256,
-		imageInstruction, queryInstruction, Dimensions, embeddingSide)
-	for _, library := range pack.Libraries {
-		signature += "|" + library.SHA256
+func computeIndexVersion(embedding modelFiles, dims, embedSide int) string {
+	if dims <= 0 {
+		dims = Dimensions
 	}
+	if embedSide <= 0 {
+		embedSide = embeddingSide
+	}
+	// Version depends strictly on model weights and preprocessing—never on OS/runtime binary hashes—
+	// so vectors and pure GGUF model directories stay portable across platforms and runtime updates.
+	signature := fmt.Sprintf("%s|%s|%s|%s|last|l2|float32|%d|srgb-jpeg90-upright-%d|template-v1",
+		embedding.Weights.SHA256, embedding.Projector.SHA256,
+		imageInstruction, queryInstruction, dims, embedSide)
 	sum := sha256.Sum256([]byte(signature))
-	return &Runtime{
-		pack: pack, version: hex.EncodeToString(sum[:]), lane: make(chan struct{}, 1),
+	return hex.EncodeToString(sum[:])
+}
+
+func newRuntime(cfg runtimeConfig) *Runtime {
+	if cfg.Dimensions <= 0 {
+		cfg.Dimensions = Dimensions
+	}
+	if cfg.EmbedSide <= 0 {
+		cfg.EmbedSide = embeddingSide
+	}
+	if cfg.RerankSide <= 0 {
+		cfg.RerankSide = rerankingSide
+	}
+	if cfg.Accel == "" {
+		cfg.Accel = AccelAuto
+	}
+	rt := &Runtime{
+		cfg:     cfg,
+		version: computeIndexVersion(cfg.Embedding, cfg.Dimensions, cfg.EmbedSide),
+		lane:    make(chan struct{}, 1),
 		client: &http.Client{
 			Transport:     &http.Transport{DialContext: (&net.Dialer{Timeout: time.Second}).DialContext, IdleConnTimeout: 30 * time.Second},
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 	}
+	rt.rerankOn.Store(cfg.RerankEnabled && cfg.Reranker != nil)
+	return rt
 }
 
 func (r *Runtime) IndexVersion() string { return r.version }
+func (r *Runtime) Dimensions() int      { return r.cfg.Dimensions }
+func (r *Runtime) EmbedSide() int       { return r.cfg.EmbedSide }
+func (r *Runtime) RerankSide() int      { return r.cfg.RerankSide }
+func (r *Runtime) SupportsRerank() bool { return r.rerankOn.Load() }
+
+// ReconfigureRerank updates the optional reranker without replacing the embedding process or index.
+func (r *Runtime) ReconfigureRerank(ctx context.Context, runtimeRoot, modelsDir string, enabled bool, spec LocalModelSpec) error {
+	var files *modelFiles
+	var templateFile string
+	if enabled {
+		pair, err := verifyLocalModel(ctx, modelsDir, spec)
+		if err != nil {
+			return fmt.Errorf("加载精排模型失败：%w", err)
+		}
+		files = &pair
+		templateFile, err = ensureRerankTemplateFile(runtimeRoot)
+		if err != nil {
+			return fmt.Errorf("保存精排模板失败：%w", err)
+		}
+	}
+	if err := take(ctx, r.lane); err != nil {
+		return err
+	}
+	defer give(r.lane)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if r.closed {
+		return errors.New("本地推理运行时已关闭")
+	}
+	stopProcess(&r.rerank)
+	r.cfg.Reranker, r.cfg.RerankEnabled, r.cfg.RerankTemplateFile = files, enabled, templateFile
+	r.rerankOn.Store(enabled)
+	return nil
+}
 
 func (r *Runtime) Embed(ctx context.Context, text string, jpeg []byte) ([]float32, error) {
 	body := embeddingRequest(text, jpeg)
@@ -100,6 +175,9 @@ func embeddingRequest(text string, jpeg []byte) map[string]any {
 }
 
 func (r *Runtime) Rerank(ctx context.Context, query string, images [][]byte) ([]float64, error) {
+	if !r.SupportsRerank() {
+		return nil, errors.New("当前未启用精排模型")
+	}
 	if len(images) == 0 || len(images) > rerankBatch {
 		return nil, errors.New("精排批次大小无效")
 	}
@@ -159,9 +237,14 @@ func (r *Runtime) invoke(ctx context.Context, reranker bool, endpoint string, bo
 		return errors.New("系统内存不足，模型已暂停")
 	}
 
-	slot, other, files := &r.embed, &r.rerank, r.pack.Embedding
+	slot, other, files := &r.embed, &r.rerank, r.cfg.Embedding
+	templateFile := ""
 	if reranker {
-		slot, other, files = &r.rerank, &r.embed, r.pack.Reranker
+		if !r.cfg.RerankEnabled || r.cfg.Reranker == nil {
+			return errors.New("当前未启用精排模型")
+		}
+		slot, other, files = &r.rerank, &r.embed, *r.cfg.Reranker
+		templateFile = r.cfg.RerankTemplateFile
 	}
 	if level == platform.MemoryWarning {
 		stopProcess(other)
@@ -170,7 +253,7 @@ func (r *Runtime) invoke(ctx context.Context, reranker bool, endpoint string, bo
 		*slot = nil
 	}
 	if *slot == nil {
-		worker, err := startModel(ctx, r.client, r.pack.Server.Path, files, reranker)
+		worker, err := startModelWithFallback(ctx, r.client, r.cfg.ServerPath, files, reranker, r.cfg.Accel, templateFile)
 		if err != nil {
 			return err
 		}
@@ -243,7 +326,20 @@ type modelProcess struct {
 	log       modelLog
 }
 
-func startModel(ctx context.Context, client *http.Client, binary string, files modelFiles, reranker bool) (*modelProcess, error) {
+func startModelWithFallback(ctx context.Context, client *http.Client, binary string, files modelFiles, reranker bool, accel AccelMode, templateFile string) (*modelProcess, error) {
+	gpuLayers := "all"
+	if accel == AccelCPU {
+		gpuLayers = "0"
+	}
+	proc, err := startModel(ctx, client, binary, files, reranker, gpuLayers, templateFile)
+	if err == nil || accel != AccelAuto || gpuLayers == "0" || ctx.Err() != nil {
+		return proc, err
+	}
+	// Graceful cross-platform fallback: if GPU offload failed (low VRAM / driver issue), retry on CPU.
+	return startModel(ctx, client, binary, files, reranker, "0", templateFile)
+}
+
+func startModel(ctx context.Context, client *http.Client, binary string, files modelFiles, reranker bool, gpuLayers, templateFile string) (*modelProcess, error) {
 	startup, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	socket, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -263,21 +359,23 @@ func startModel(ctx context.Context, client *http.Client, binary string, files m
 	}
 	args := []string{
 		"--host", "127.0.0.1", "--port", port, "--no-ui", "--offline", "--log-verbosity", "2",
-		"--model", files.Weights.Path, "--mmproj", files.Projector.Path,
-		"--ctx-size", "4096", "--parallel", "1", "--image-min-tokens", "4", "--gpu-layers", "all",
+		"--model", files.Weights.Path,
+		"--ctx-size", "4096", "--parallel", "1", "--image-min-tokens", "4", "--gpu-layers", gpuLayers,
+	}
+	if files.Projector.Path != "" {
+		args = append(args, "--mmproj", files.Projector.Path)
 	}
 	if reranker {
 		args = append(args, "--reranking", "--pooling", "rank", "--image-max-tokens", "768")
+		if templateFile != "" {
+			args = append(args, "--chat-template-file", templateFile)
+		}
 	} else {
 		args = append(args, "--embedding", "--pooling", "last", "--image-max-tokens", "256")
 	}
 	p.cmd = exec.Command(binary, args...)
-	for _, value := range os.Environ() {
-		if !strings.HasPrefix(value, "LLAMA_ARG_") && !strings.HasPrefix(value, "LLAMA_API_KEY=") {
-			p.cmd.Env = append(p.cmd.Env, value)
-		}
-	}
-	p.cmd.Env = append(p.cmd.Env, "LLAMA_API_KEY="+p.key)
+	p.cmd.Dir = filepath.Dir(binary)
+	p.cmd.Env = buildRuntimeEnv(filepath.Dir(binary), p.key)
 	p.cmd.Stderr = &p.log
 	if err := p.cmd.Start(); err != nil {
 		return nil, fmt.Errorf("无法启动本地模型：%w", err)
@@ -305,6 +403,39 @@ func startModel(ctx context.Context, client *http.Client, binary string, files m
 			}
 		}
 	}
+}
+
+func buildRuntimeEnv(binDir, apiKey string) []string {
+	var env []string
+	var libVar string
+	switch runtime.GOOS {
+	case "darwin":
+		libVar = "DYLD_LIBRARY_PATH"
+	case "linux":
+		libVar = "LD_LIBRARY_PATH"
+	case "windows":
+		libVar = "PATH"
+	}
+	existingLib := ""
+	for _, value := range os.Environ() {
+		if strings.HasPrefix(value, "LLAMA_ARG_") || strings.HasPrefix(value, "LLAMA_API_KEY=") {
+			continue
+		}
+		if libVar != "" && strings.HasPrefix(value, libVar+"=") {
+			existingLib = strings.TrimPrefix(value, libVar+"=")
+			continue
+		}
+		env = append(env, value)
+	}
+	if libVar != "" && binDir != "" {
+		if existingLib != "" {
+			env = append(env, libVar+"="+binDir+string(os.PathListSeparator)+existingLib)
+		} else {
+			env = append(env, libVar+"="+binDir)
+		}
+	}
+	env = append(env, "LLAMA_API_KEY="+apiKey)
+	return env
 }
 
 func (p *modelProcess) finished() bool {

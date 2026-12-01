@@ -21,10 +21,36 @@ const (
 	rerankLimit   = 30 * time.Second
 )
 
+// Backend abstracts local model runtimes and external embedding/rerank services.
 type Backend interface {
 	IndexVersion() string
+	Dimensions() int
+	SupportsRerank() bool
+	EmbedSide() int
+	RerankSide() int
 	Embed(ctx context.Context, text string, jpeg []byte) ([]float32, error)
 	Rerank(ctx context.Context, query string, images [][]byte) ([]float64, error)
+}
+
+func backendDims(model Backend) int {
+	if d := model.Dimensions(); d > 0 {
+		return d
+	}
+	return Dimensions
+}
+
+func backendEmbedSide(model Backend) int {
+	if side := model.EmbedSide(); side > 0 {
+		return side
+	}
+	return embeddingSide
+}
+
+func backendRerankSide(model Backend) int {
+	if side := model.RerankSide(); side > 0 {
+		return side
+	}
+	return rerankingSide
 }
 
 type Service struct {
@@ -71,7 +97,7 @@ func ValidateQuery(query string) (string, error) {
 	return query, nil
 }
 
-// Search emits recall results first, then reports scoring and the final order.
+// Search emits recall results first, then optionally runs reranking before emitting final order.
 func (s *Service) Search(ctx context.Context, model Backend, req Request, emit func(Update)) error {
 	query, err := ValidateQuery(req.Query)
 	if err != nil {
@@ -82,23 +108,28 @@ func (s *Service) Search(ctx context.Context, model Backend, req Request, emit f
 	}
 	s.startSearch()
 	defer s.finishSearch()
+	dims := backendDims(model)
 	candidates := req.Candidates
 	if candidates == nil && len(req.Eligible) > 0 {
 		values, err := model.Embed(ctx, query, nil)
 		if err != nil {
 			return err
 		}
-		vector, err := unitVector(values)
+		vector, err := unitVector(values, dims)
 		if err != nil {
 			return err
 		}
-		candidates, err = s.recall(ctx, req.Source, model.IndexVersion(), req.Eligible, vector)
+		candidates, err = s.recall(ctx, req.Source, model.IndexVersion(), dims, req.Eligible, vector)
 		if err != nil {
 			return err
 		}
 	}
 	emit(Update{Stage: Recalled, Photos: candidates, Total: len(candidates)})
 	if len(candidates) == 0 {
+		return nil
+	}
+	if !model.SupportsRerank() {
+		emit(Update{Stage: Ranked, Photos: candidates, Done: len(candidates), Total: len(candidates)})
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, rerankLimit)
@@ -112,11 +143,12 @@ func (s *Service) Search(ctx context.Context, model Backend, req Request, emit f
 }
 
 func (s *Service) rerank(ctx context.Context, model Backend, scope server.PhotoSource, query string, candidates []server.Photo, emit func(Update)) ([]server.Photo, error) {
+	side := backendRerankSide(model)
 	scored := make([]candidate, 0, len(candidates))
 	for batch := range slices.Chunk(candidates, rerankBatch) {
 		var images [][]byte
 		for _, photo := range batch {
-			pixels, err := s.lib.SearchJPEG(ctx, scope, photo, rerankingSide)
+			pixels, err := s.lib.SearchJPEG(ctx, scope, photo, side)
 			if err != nil {
 				if !scope.Available() {
 					return nil, server.ErrPhotoSourceUnavailable

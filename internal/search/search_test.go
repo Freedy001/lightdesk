@@ -3,12 +3,14 @@ package search
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"image"
 	"image/color"
 	"image/png"
 	"math"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -19,16 +21,27 @@ import (
 )
 
 type fixtureModel struct {
-	version string
-	images  int
-	batches []int
-	rankErr error
+	version  string
+	dims     int
+	noRerank bool
+	images   int
+	batches  []int
+	rankErr  error
 }
 
 func (f *fixtureModel) IndexVersion() string { return f.version }
+func (f *fixtureModel) Dimensions() int {
+	if f.dims > 0 {
+		return f.dims
+	}
+	return Dimensions
+}
+func (f *fixtureModel) SupportsRerank() bool { return !f.noRerank }
+func (f *fixtureModel) EmbedSide() int       { return embeddingSide }
+func (f *fixtureModel) RerankSide() int      { return rerankingSide }
 
 func (f *fixtureModel) Embed(_ context.Context, query string, pixels []byte) ([]float32, error) {
-	values := make([]float32, Dimensions)
+	values := make([]float32, f.Dimensions())
 	if query != "" {
 		values[0] = 1
 		return values, nil
@@ -134,6 +147,18 @@ func TestContentSearchStagesAndScope(t *testing.T) {
 		t.Fatalf("unexpected rerank head %s and batches %v", last.Photos[0].Name, model.batches)
 	}
 
+	// Disabling reranker should emit Ranked immediately without calling Rerank.
+	model.noRerank = true
+	model.batches = nil
+	events = nil
+	if err := service.Search(t.Context(), model, req, func(event Update) { events = append(events, event) }); err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 2 || events[0].Stage != Recalled || events[1].Stage != Ranked || len(model.batches) != 0 {
+		t.Fatalf("no-rerank search unexpected events=%+v batches=%v", events, model.batches)
+	}
+	model.noRerank = false
+
 	// Restrict recall before selecting top K, then simulate a failed rerank.
 	model.rankErr = errors.New("test reranker unavailable")
 	events = nil
@@ -148,6 +173,96 @@ func TestContentSearchStagesAndScope(t *testing.T) {
 		if !slices.ContainsFunc(req.Eligible, func(p server.Photo) bool { return p.ID == hit.ID }) {
 			t.Fatalf("result outside eligible scope: %s", hit.Name)
 		}
+	}
+}
+
+func TestIndexMultiDimensionAndVersionRetention(t *testing.T) {
+	lib, service, root := photosFixture(t, 3)
+	model := &fixtureModel{version: "v-768", dims: 768, noRerank: true}
+	var status IndexStatus
+	if err := service.SyncIndex(t.Context(), model, IndexOptions{Enable: true}, func(change IndexStatus) { status = change }); err != nil {
+		t.Fatal(err)
+	}
+	if status.Ready != 3 {
+		t.Fatalf("768d index ready=%d, want 3", status.Ready)
+	}
+
+	// Switch to 2048d model: previous version should remain cached for instant switch-back.
+	model2 := &fixtureModel{version: "v-2048", dims: 2048, noRerank: true}
+	if err := service.SyncIndex(t.Context(), model2, IndexOptions{}, func(change IndexStatus) { status = change }); err != nil {
+		t.Fatal(err)
+	}
+	scope, photos := lib.SearchSnapshot()
+	stats, err := service.OldCacheStats(t.Context(), scope.ID, model2.version)
+	if err != nil || stats.Versions != 1 || stats.Rows != 3 || stats.Bytes != 3*768*4 {
+		t.Fatalf("old cache stats = %+v, err=%v", stats, err)
+	}
+
+	// Switching back to v-768 should reuse all 3 cached vectors with zero re-encoding.
+	beforeImages := model.images
+	if err := service.SyncIndex(t.Context(), model, IndexOptions{}, func(change IndexStatus) { status = change }); err != nil {
+		t.Fatal(err)
+	}
+	if model.images != beforeImages || status.Ready != 3 {
+		t.Fatalf("switching back re-encoded photos: before=%d after=%d status=%+v", beforeImages, model.images, status)
+	}
+
+	// Verify searching with 768d model works cleanly.
+	var got []server.Photo
+	if err := service.Search(t.Context(), model, Request{Source: scope, Query: "明亮", Eligible: photos}, func(u Update) {
+		if u.Stage == Ranked {
+			got = u.Photos
+		}
+	}); err != nil || len(got) != 3 {
+		t.Fatalf("768d search failed: len=%d err=%v", len(got), err)
+	}
+
+	// Explicit prune deletes non-active versions.
+	if err := service.PruneOldVersions(t.Context(), scope.ID, model.version); err != nil {
+		t.Fatal(err)
+	}
+	stats, err = service.OldCacheStats(t.Context(), scope.ID, model.version)
+	if err != nil || stats.Versions != 0 || stats.Rows != 0 {
+		t.Fatalf("after prune old cache stats = %+v, err=%v", stats, err)
+	}
+	_ = root
+}
+
+func TestLegacyVectorSchemaMigration(t *testing.T) {
+	lib, service, _ := photosFixture(t, 2)
+	dbPath := filepath.Join(lib.CacheDir(), "vectors.sqlite3")
+	u := url.URL{Scheme: "file", Path: filepath.ToSlash(dbPath)}
+	db, err := sql.Open("sqlite", u.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const legacyDDL = `
+CREATE TABLE search_sources (source TEXT PRIMARY KEY) WITHOUT ROWID;
+CREATE TABLE photo_vectors (
+	source TEXT NOT NULL,
+	version TEXT NOT NULL,
+	path TEXT NOT NULL,
+	size INTEGER NOT NULL,
+	modified INTEGER NOT NULL,
+	vector BLOB,
+	failure TEXT NOT NULL DEFAULT '',
+	PRIMARY KEY (source, version, path),
+	CHECK ((vector IS NOT NULL AND length(vector) = 8192 AND failure = '') OR
+	       (vector IS NULL AND failure <> ''))
+) WITHOUT ROWID;`
+	if _, err := db.Exec(legacyDDL); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	// Indexing a 512d model should transparently migrate the legacy 8192-byte CHECK table.
+	model := &fixtureModel{version: "v-512", dims: 512, noRerank: true}
+	var status IndexStatus
+	if err := service.SyncIndex(t.Context(), model, IndexOptions{Enable: true}, func(s IndexStatus) { status = s }); err != nil {
+		t.Fatalf("legacy schema migration failed: %v", err)
+	}
+	if status.Ready != 2 {
+		t.Fatalf("migrated index ready=%d, want 2", status.Ready)
 	}
 }
 
@@ -200,6 +315,9 @@ func TestIndexResumeAndInvalidation(t *testing.T) {
 
 	model.version = "test-2"
 	syncIndex(IndexOptions{})
+	if err := service.PruneOldVersions(t.Context(), lib.PhotoSource().ID, model.version); err != nil {
+		t.Fatal(err)
+	}
 	db, err := service.openIndex(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -252,18 +370,18 @@ func TestIndexDoesNotDeleteOnSourceDisconnect(t *testing.T) {
 
 func TestUnitVectorValidation(t *testing.T) {
 	v := make([]float32, Dimensions)
-	if _, err := unitVector(v[:1]); err == nil {
+	if _, err := unitVector(v[:1], Dimensions); err == nil {
 		t.Fatal("short vector accepted")
 	}
-	if _, err := unitVector(v); err == nil {
+	if _, err := unitVector(v, Dimensions); err == nil {
 		t.Fatal("zero vector accepted")
 	}
 	v[0] = float32(math.Inf(1))
-	if _, err := unitVector(v); err == nil {
+	if _, err := unitVector(v, Dimensions); err == nil {
 		t.Fatal("infinite vector accepted")
 	}
 	v[0], v[1] = 3, 4
-	normalized, err := unitVector(v)
+	normalized, err := unitVector(v, Dimensions)
 	if err != nil || normalized[0] != 0.6 || normalized[1] != 0.8 {
 		t.Fatalf("normalization failed: %v %v", normalized[:2], err)
 	}

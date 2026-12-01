@@ -10,6 +10,11 @@ func stroke(shapes string) *ui.SVG {
 }
 
 var (
+	Aperture = stroke(
+		`<circle cx="10" cy="10" r="7.2"/>` +
+			`<circle cx="10" cy="10" r="3"/>` +
+			`<path d="M10 2.8v4.1M16.2 6.4l-3.6 2.1M16.2 13.6l-3.6-2.1M10 17.2v-4.1M3.8 13.6l3.6-2.1M3.8 6.4l3.6 2.1"/>`,
+	)
 	Camera = stroke(
 		`<path d="M3 6.8A2 2 0 0 1 5 4.8h1.8l1.2-1.8h4l1.2 1.8H15a2 2 0 0 1 2 2v7.4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>` +
 			`<circle cx="10" cy="10.4" r="3.1"/>`,
@@ -38,10 +43,6 @@ var (
 			`<rect x="3" y="11.2" width="5.8" height="5.8" rx="1.4"/>` +
 			`<rect x="11.2" y="11.2" width="5.8" height="5.8" rx="1.4"/>`,
 	)
-	Calendar = stroke(
-		`<rect x="3" y="4.2" width="14" height="12.8" rx="2.2"/>` +
-			`<path d="M6.8 2.6v3M13.2 2.6v3M3 8.2h14"/>`,
-	)
 	ImageSize = stroke(
 		`<rect x="2.8" y="4" width="14.4" height="12" rx="2.2"/>` +
 			`<path d="m4.5 13.8 3.6-4.2 2.9 3.1 2-2.2 2.5 3.3"/>` +
@@ -55,6 +56,12 @@ var (
 	)
 	ChevronRight = stroke(
 		`<path d="M7.8 4.5 13.2 10l-5.4 5.5"/>`,
+	)
+	ChevronDown = stroke(
+		`<path d="M4.8 7.5 10 12.7l5.2-5.2"/>`,
+	)
+	ChevronUpDown = stroke(
+		`<path d="M6.8 7.6 10 4.4l3.2 3.2M6.8 12.4 10 15.6l3.2-3.2"/>`,
 	)
 	Check = stroke(
 		`<path d="m4.5 10.4 3.5 3.6 7.5-7.8"/>`,
@@ -76,5 +83,12 @@ var (
 	)
 	Plus = stroke(
 		`<path d="M10 4.8v10.4M4.8 10h10.4"/>`,
+	)
+	Settings = stroke(
+		`<circle cx="10" cy="10" r="2.6"/>` +
+			`<path d="M10 2.7v1.8M10 15.5v1.8M2.7 10h1.8M15.5 10h1.8M4.8 4.8l1.3 1.3M13.9 13.9l1.3 1.3M15.2 4.8l-1.3 1.3M6.1 13.9l-1.3 1.3"/>`,
+	)
+	Upload = stroke(
+		`<path d="M10 13.5V4M10 4l-3.4 3.4M10 4l3.4 3.4M3.5 14v1.2A1.8 1.8 0 0 0 5.3 17h9.4a1.8 1.8 0 0 0 1.8-1.8V14"/>`,
 	)
 )

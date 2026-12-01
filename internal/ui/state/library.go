@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
-	"strings"
 )
 
 func (a *Browser) SetLibrary(result server.Result) {
@@ -34,7 +33,7 @@ func (a *Browser) SetLibrary(result server.Result) {
 	a.AppendScanPhotos(result.Photos)
 }
 
-func (a *Browser) matches(p server.Photo, query string) bool {
+func (a *Browser) matches(p server.Photo) bool {
 	if a.SidebarTab == FoldersTab {
 		if folder := a.Folders.Selected; folder != "" && filepath.Dir(p.Path) != folder {
 			return false
@@ -42,10 +41,9 @@ func (a *Browser) matches(p server.Photo, query string) bool {
 	} else if len(a.SelectedDates) > 0 && !a.SelectedDates[p.Date] {
 		return false
 	}
-	return (a.Kind == AllPhotos || a.Kind == RawPhotos && p.Kind == "RAW" ||
+	return a.Kind == AllPhotos || a.Kind == RawPhotos && p.Kind == "RAW" ||
 		a.Kind == JPEGPhotos && p.Kind == "JPEG" ||
-		a.Kind == OtherPhotos && p.Kind != "RAW" && p.Kind != "JPEG") &&
-		(query == "" || strings.Contains(strings.ToLower(p.Name), query))
+		a.Kind == OtherPhotos && p.Kind != "RAW" && p.Kind != "JPEG"
 }
 
 func (a *Browser) compareFiltered(i, j int) int {
@@ -57,25 +55,17 @@ func (a *Browser) compareFiltered(i, j int) int {
 }
 
 func (a *Browser) ApplyFilters() {
-	if a.contentResultsActive() {
+	if a.ContentResultsActive() {
 		a.searchWithFilters(false)
 		return
 	}
 	a.applyBrowseFilters()
 }
 
-func (a *Browser) filenameQuery() string {
-	if a.Search.Mode == ContentSearch {
-		return ""
-	}
-	return strings.ToLower(strings.TrimSpace(a.Query))
-}
-
 func (a *Browser) applyBrowseFilters() {
 	a.Filtered = a.Filtered[:0]
-	query := a.filenameQuery()
 	for i, p := range a.Photos {
-		if a.matches(p, query) {
+		if a.matches(p) {
 			a.Filtered = append(a.Filtered, i)
 		}
 	}
@@ -97,13 +87,12 @@ func (a *Browser) AppendScanPhotos(photos []server.Photo) {
 	start := len(a.Photos)
 	a.Photos = append(a.Photos, photos...)
 	var matches []int
-	query := a.filenameQuery()
-	contentResults := a.contentResultsActive()
+	contentResults := a.ContentResultsActive()
 	for i, p := range photos {
 		a.dateCounts[p.Date]++
 		a.Folders.Counts[filepath.Dir(p.Path)]++
 		a.TotalBytes += p.Size
-		if !contentResults && a.matches(p, query) {
+		if !contentResults && a.matches(p) {
 			matches = append(matches, start+i)
 		}
 	}
@@ -173,7 +162,7 @@ func (a *Browser) SnapshotLibrary() func() {
 }
 
 func (a *Browser) GalleryCount() int {
-	if !a.contentResultsActive() && !a.HasSidebarFilter() && a.Kind == AllPhotos && a.filenameQuery() == "" {
+	if !a.ContentResultsActive() && !a.HasSidebarFilter() && a.Kind == AllPhotos {
 		return max(a.ScanTotal, len(a.Filtered))
 	}
 	return len(a.Filtered)

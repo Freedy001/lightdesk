@@ -11,15 +11,23 @@ import (
 )
 
 func glassDialog(c *ui.Context, open *bool, width float32, label string, p theme.Palette, onDismiss func(), body func()) {
+	glassDialogPadded(c, open, width, 22, 24, 22, 24, label, p, onDismiss, body)
+}
+
+func glassDialogPadded(c *ui.Context, open *bool, width, padTop, padRight, padBottom, padLeft float32, label string, p theme.Palette, onDismiss func(), body func()) {
 	if !*open {
 		return
 	}
-	sheetTint := ui.RGBA(255, 255, 255, 0.56)
+	sheetTint := ui.RGBA(246, 247, 250, 0.88)
+	panelBorder := ui.RGBA(15, 23, 42, 0.18)
+	scrim := ui.RGBA(15, 23, 42, 0.34)
 	if p.Dark {
-		sheetTint = ui.RGBA(34, 34, 38, 0.56)
+		sheetTint = ui.RGBA(26, 26, 30, 0.88)
+		panelBorder = ui.RGBA(255, 255, 255, 0.18)
+		scrim = p.PreviewScrim
 	}
 	dlg := ui.DialogBase(c, open, func(back, panel ui.Element) {
-		back.Material(glass.Blur{Radius: 16}).Background(p.PreviewScrim)
+		back.Material(glass.Blur{Radius: 16}).Background(scrim)
 
 		entered := ui.Local(panel, "dlg-entered", func() bool { return false })
 		pose := ui.Pose{}
@@ -27,9 +35,9 @@ func glassDialog(c *ui.Context, open *bool, width float32, label string, p theme
 			pose, *entered = ui.Pose{Scale: 0.96, Fade: 1}, true
 			c.Invalidate()
 		}
-		panel.Width(width).Padding(22, 24).Radius(24).Clip().
-			Material(glass.Glass{Tint: sheetTint, Clarity: 0.14}).
-			Border(1, p.CardHoverBdr).
+		panel.Width(width).Padding(padTop, padRight, padBottom, padLeft).Radius(24).Clip().
+			Material(glass.Glass{Tint: sheetTint, Clarity: 0.04}).
+			Border(1, panelBorder).
 			Shadow(0, 22, 56, 0, p.PreviewShadow).
 			InsetShadow(0, 1, 0, 0, p.CardInsetHi).
 			AnimatePose(pose, ui.Snappy).

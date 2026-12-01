@@ -3,10 +3,10 @@ package state
 import "github.com/egoist/mygo/ui"
 
 const (
-	SidebarWidth       = 236
-	galleryTopBase     = 140
-	galleryTopWithWarn = 180
-	GalleryBottomInset = 72
+	SidebarWidth       = 218
+	TopBarHeight       = 68
+	galleryTopWithWarn = 110
+	GalleryBottomInset = 56
 	GalleryGap         = 14
 	GallerySidePad     = 20
 )
@@ -20,14 +20,10 @@ type Layout struct {
 }
 
 func (a *Browser) GalleryTopInset() float32 {
-	top := float32(galleryTopBase)
 	if len(a.Warnings) > 0 {
-		top = galleryTopWithWarn
+		return galleryTopWithWarn
 	}
-	if a.Search.Mode == ContentSearch && a.Root != "" {
-		top += 36
-	}
-	return top
+	return TopBarHeight
 }
 
 func (a *Browser) GridLayout(width, topInset float32) Layout {

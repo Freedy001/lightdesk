@@ -7,7 +7,6 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
-	"lightdesk/internal/search"
 	"lightdesk/internal/server"
 	"lightdesk/internal/ui/copyqueue"
 	"lightdesk/internal/ui/theme"
@@ -139,7 +138,6 @@ type Browser struct {
 	Exiftool   bool
 	Status     string
 
-	Query          string
 	Search         PhotoSearch
 	SidebarTab     int
 	Folders        *FolderNavigation
@@ -189,7 +187,7 @@ func New(ctx context.Context, lib *server.Library) *Browser {
 	return &Browser{
 		Ctx:       ctx,
 		Lib:       lib,
-		Search:    PhotoSearch{service: search.New(lib)},
+		Search:    newPhotoSearch(lib),
 		Exiftool:  server.Exiftool() != "",
 		TileWidth: 190,
 		Order:     "最新优先",

@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"lightdesk/internal/server"
 
@@ -21,10 +22,10 @@ import (
 )
 
 const (
-	Dimensions = 2048
-	vectorSize = Dimensions * 4
-	indexBatch = 8
-	topK       = 20
+	Dimensions          = 2048
+	indexBatch          = 8
+	topK                = 20
+	maxRetainedVersions = 2
 )
 
 var ErrIndexRequired = errors.New("需要建立照片索引")
@@ -32,6 +33,12 @@ var ErrIndexRequired = errors.New("需要建立照片索引")
 const schema = `
 CREATE TABLE IF NOT EXISTS search_sources (
 	source TEXT PRIMARY KEY
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS index_versions (
+	source TEXT NOT NULL,
+	version TEXT NOT NULL,
+	updated INTEGER NOT NULL,
+	PRIMARY KEY (source, version)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS photo_vectors (
 	source TEXT NOT NULL,
@@ -42,7 +49,7 @@ CREATE TABLE IF NOT EXISTS photo_vectors (
 	vector BLOB,
 	failure TEXT NOT NULL DEFAULT '',
 	PRIMARY KEY (source, version, path),
-	CHECK ((vector IS NOT NULL AND length(vector) = 8192 AND failure = '') OR
+	CHECK ((vector IS NOT NULL AND length(vector) > 0 AND length(vector) % 4 = 0 AND failure = '') OR
 	       (vector IS NULL AND failure <> ''))
 ) WITHOUT ROWID;
 `
@@ -54,6 +61,13 @@ type IndexStatus struct {
 
 type IndexOptions struct {
 	Enable, Retry, Inspect bool
+}
+
+// VersionCacheStats summarizes retained historical vector caches for inactive model versions.
+type VersionCacheStats struct {
+	Versions int
+	Rows     int
+	Bytes    int64
 }
 
 type storedPhoto struct {
@@ -80,11 +94,61 @@ func (s *Service) openIndex(ctx context.Context) (*sql.DB, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	if _, err := db.ExecContext(ctx, "PRAGMA journal_mode=WAL;"+schema); err != nil {
+	if _, err := db.ExecContext(ctx, "PRAGMA journal_mode=WAL;"); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err := migrateVectorTable(ctx, db); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if _, err := db.ExecContext(ctx, schema); err != nil {
 		db.Close()
 		return nil, err
 	}
 	return db, nil
+}
+
+// migrateVectorTable upgrades legacy fixed-8192-byte vector tables so multiple model dimensions coexist.
+func migrateVectorTable(ctx context.Context, db *sql.DB) error {
+	var ddl string
+	err := db.QueryRowContext(ctx, "SELECT sql FROM sqlite_master WHERE type='table' AND name='photo_vectors'").Scan(&ddl)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !strings.Contains(ddl, "length(vector) = 8192") {
+		return nil
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	const migrateSQL = `
+CREATE TABLE photo_vectors_v2 (
+	source TEXT NOT NULL,
+	version TEXT NOT NULL,
+	path TEXT NOT NULL,
+	size INTEGER NOT NULL,
+	modified INTEGER NOT NULL,
+	vector BLOB,
+	failure TEXT NOT NULL DEFAULT '',
+	PRIMARY KEY (source, version, path),
+	CHECK ((vector IS NOT NULL AND length(vector) > 0 AND length(vector) % 4 = 0 AND failure = '') OR
+	       (vector IS NULL AND failure <> ''))
+) WITHOUT ROWID;
+INSERT INTO photo_vectors_v2 (source, version, path, size, modified, vector, failure)
+	SELECT source, version, path, size, modified, vector, failure FROM photo_vectors;
+DROP TABLE photo_vectors;
+ALTER TABLE photo_vectors_v2 RENAME TO photo_vectors;
+`
+	if _, err := tx.ExecContext(ctx, migrateSQL); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // SyncIndex reconciles the latest directory scan and commits completed photos in batches.
@@ -120,6 +184,11 @@ func (s *Service) SyncIndex(ctx context.Context, model Backend, options IndexOpt
 	report(status)
 	if options.Inspect || !status.Enabled {
 		return nil
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO index_versions (source, version, updated) VALUES (?, ?, ?)
+		ON CONFLICT(source, version) DO UPDATE SET updated=excluded.updated`,
+		scope.ID, version, time.Now().Unix()); err != nil {
+		return err
 	}
 	if scope.Complete && len(missing) > 0 {
 		if !scope.Available() {
@@ -159,9 +228,138 @@ func (s *Service) SyncIndex(ctx context.Context, model Backend, options IndexOpt
 		return errors.New("部分照片已变化，请重新扫描来源")
 	}
 	if scope.Complete {
-		_, err = db.ExecContext(ctx, "DELETE FROM photo_vectors WHERE source=? AND version<>?", scope.ID, version)
+		return trimExcessVersions(ctx, db, scope.ID, version)
 	}
-	return err
+	return nil
+}
+
+// trimExcessVersions keeps the active version plus at most (maxRetainedVersions-1) most recent historical versions
+// so users can switch back quickly without recomputing vectors.
+func trimExcessVersions(ctx context.Context, db *sql.DB, sourceID, activeVersion string) error {
+	now := time.Now().Unix()
+	if _, err := db.ExecContext(ctx, `INSERT INTO index_versions (source, version, updated) VALUES (?, ?, ?)
+		ON CONFLICT(source, version) DO UPDATE SET updated=excluded.updated`,
+		sourceID, activeVersion, now); err != nil {
+		return err
+	}
+	// Backfill any versions in photo_vectors missing from index_versions.
+	if _, err := db.ExecContext(ctx, `INSERT OR IGNORE INTO index_versions (source, version, updated)
+		SELECT DISTINCT source, version, 0 FROM photo_vectors WHERE source=?`, sourceID); err != nil {
+		return err
+	}
+	rows, err := db.QueryContext(ctx, `SELECT version FROM index_versions
+		WHERE source=? AND version<>? ORDER BY updated DESC, version ASC`, sourceID, activeVersion)
+	if err != nil {
+		return err
+	}
+	var others []string
+	for rows.Next() {
+		var v string
+		if err := rows.Scan(&v); err != nil {
+			rows.Close()
+			return err
+		}
+		others = append(others, v)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	keepOthers := max(0, maxRetainedVersions-1)
+	if len(others) <= keepOthers {
+		return nil
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, old := range others[keepOthers:] {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM photo_vectors WHERE source=? AND version=?", sourceID, old); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM index_versions WHERE source=? AND version=?", sourceID, old); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// OldCacheStats reports retained vector caches belonging to non-active model versions.
+func (s *Service) OldCacheStats(ctx context.Context, sourceID, activeVersion string) (VersionCacheStats, error) {
+	if s.lib == nil || s.lib.CacheDir() == "" {
+		return VersionCacheStats{}, nil
+	}
+	path := filepath.Join(s.lib.CacheDir(), "vectors.sqlite3")
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		return VersionCacheStats{}, nil
+	}
+	db, err := s.openIndex(ctx)
+	if err != nil {
+		return VersionCacheStats{}, err
+	}
+	defer db.Close()
+
+	var stats VersionCacheStats
+	var query string
+	var args []any
+	if sourceID != "" {
+		query = `SELECT COUNT(DISTINCT version), COUNT(*), COALESCE(SUM(length(vector)), 0)
+			FROM photo_vectors WHERE source=? AND version<>? AND vector IS NOT NULL`
+		args = []any{sourceID, activeVersion}
+	} else {
+		query = `SELECT COUNT(DISTINCT version), COUNT(*), COALESCE(SUM(length(vector)), 0)
+			FROM photo_vectors WHERE version<>? AND vector IS NOT NULL`
+		args = []any{activeVersion}
+	}
+	err = db.QueryRowContext(ctx, query, args...).Scan(&stats.Versions, &stats.Rows, &stats.Bytes)
+	return stats, err
+}
+
+// PruneOldVersions deletes all retained vector rows belonging to versions other than activeVersion.
+func (s *Service) PruneOldVersions(ctx context.Context, sourceID, activeVersion string) error {
+	if err := take(ctx, s.indexLane); err != nil {
+		return err
+	}
+	defer give(s.indexLane)
+	if s.lib == nil || s.lib.CacheDir() == "" {
+		return nil
+	}
+	path := filepath.Join(s.lib.CacheDir(), "vectors.sqlite3")
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	db, err := s.openIndex(ctx)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if sourceID != "" {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM photo_vectors WHERE source=? AND version<>?", sourceID, activeVersion); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM index_versions WHERE source=? AND version<>?", sourceID, activeVersion); err != nil {
+			return err
+		}
+	} else {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM photo_vectors WHERE version<>?", activeVersion); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM index_versions WHERE version<>?", activeVersion); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	_, _ = db.ExecContext(ctx, "VACUUM")
+	return nil
 }
 
 func isIndexedSource(ctx context.Context, db *sql.DB, scopeID string) (bool, error) {
@@ -236,7 +434,7 @@ func deleteMissing(ctx context.Context, db *sql.DB, source string, paths []strin
 }
 
 func (s *Service) encodePhoto(ctx context.Context, scope server.PhotoSource, photo server.Photo, model Backend) (storedPhoto, error) {
-	input, err := s.lib.SearchJPEG(ctx, scope, photo, embeddingSide)
+	input, err := s.lib.SearchJPEG(ctx, scope, photo, backendEmbedSide(model))
 	if ctx.Err() != nil {
 		return storedPhoto{}, ctx.Err()
 	}
@@ -256,11 +454,12 @@ func (s *Service) encodePhoto(ctx context.Context, scope server.PhotoSource, pho
 	if err != nil {
 		return storedPhoto{}, err
 	}
-	vector, err := unitVector(values)
+	dims := backendDims(model)
+	vector, err := unitVector(values, dims)
 	if err != nil {
 		return storedPhoto{}, err
 	}
-	blob := make([]byte, vectorSize)
+	blob := make([]byte, dims*4)
 	for i, value := range vector {
 		binary.LittleEndian.PutUint32(blob[4*i:], math.Float32bits(value))
 	}
@@ -303,9 +502,12 @@ func (s *Service) commitPhotos(ctx context.Context, db *sql.DB, scope server.Pho
 	return tx.Commit()
 }
 
-func unitVector(values []float32) ([]float32, error) {
-	if len(values) != Dimensions {
-		return nil, fmt.Errorf("模型返回 %d 维向量，需要 %d 维", len(values), Dimensions)
+func unitVector(values []float32, dims int) ([]float32, error) {
+	if dims <= 0 {
+		return nil, errors.New("向量维度配置无效")
+	}
+	if len(values) != dims {
+		return nil, fmt.Errorf("模型返回 %d 维向量，需要 %d 维", len(values), dims)
 	}
 	var norm float64
 	for _, value := range values {
@@ -314,7 +516,7 @@ func unitVector(values []float32) ([]float32, error) {
 	if norm == 0 || math.IsNaN(norm) || math.IsInf(norm, 0) {
 		return nil, errors.New("模型返回无效向量")
 	}
-	unit := make([]float32, Dimensions)
+	unit := make([]float32, dims)
 	norm = math.Sqrt(norm)
 	for i, value := range values {
 		unit[i] = float32(float64(value) / norm)
@@ -347,7 +549,7 @@ func (h *candidateHeap) Pop() any {
 	return value
 }
 
-func (s *Service) recall(ctx context.Context, scope server.PhotoSource, version string, photos []server.Photo, query []float32) ([]server.Photo, error) {
+func (s *Service) recall(ctx context.Context, scope server.PhotoSource, version string, dims int, photos []server.Photo, query []float32) ([]server.Photo, error) {
 	db, err := s.openIndex(ctx)
 	if err != nil {
 		return nil, err
@@ -371,6 +573,7 @@ func (s *Service) recall(ctx context.Context, scope server.PhotoSource, version 
 	}
 	slices.Sort(paths)
 	var best candidateHeap
+	expectedBytes := dims * 4
 	for chunk := range slices.Chunk(paths, 256) {
 		args := make([]any, 0, len(chunk)+2)
 		args = append(args, scope.ID, version)
@@ -383,7 +586,7 @@ func (s *Service) recall(ctx context.Context, scope server.PhotoSource, version 
 		if err != nil {
 			return nil, err
 		}
-		err = scoreRows(rows, byPath, query, &best)
+		err = scoreRows(rows, byPath, query, expectedBytes, &best)
 		rows.Close()
 		if err != nil {
 			return nil, err
@@ -402,7 +605,7 @@ func (s *Service) recall(ctx context.Context, scope server.PhotoSource, version 
 	return out, ctx.Err()
 }
 
-func scoreRows(rows *sql.Rows, photos map[string]server.Photo, query []float32, best *candidateHeap) error {
+func scoreRows(rows *sql.Rows, photos map[string]server.Photo, query []float32, expectedBytes int, best *candidateHeap) error {
 	for rows.Next() {
 		var path string
 		var size, modified int64
@@ -411,7 +614,7 @@ func scoreRows(rows *sql.Rows, photos map[string]server.Photo, query []float32, 
 			return err
 		}
 		photo := photos[path]
-		if len(vector) != vectorSize || size != photo.Size || modified != photo.Modified {
+		if len(vector) != expectedBytes || size != photo.Size || modified != photo.Modified {
 			continue
 		}
 		var score float64

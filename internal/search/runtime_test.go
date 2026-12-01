@@ -88,7 +88,7 @@ func TestLocalModelPack(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := unitVector(got); err != nil {
+		if _, err := unitVector(got, model.Dimensions()); err != nil {
 			t.Fatal(err)
 		}
 		if input.jpeg != nil {

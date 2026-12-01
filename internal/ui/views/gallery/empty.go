@@ -48,9 +48,9 @@ func Empty(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, topIns
 					ui.Icon(c, icons.Folder).FontSize(14).TextColor(p.GlassText)
 					ui.Text(c, "打开照片文件夹").FontSize(13).FontWeight(600).TextColor(p.GlassText).SingleLine()
 				})
-			case a.Search.Mode == state.ContentSearch && a.Search.Offline:
+			case a.Search.Offline && a.Search.Submitted != "":
 				ui.Text(c, "照片来源已断开").FontSize(18).FontWeight(600)
-			case a.Search.Mode == state.ContentSearch && a.Search.Submitted != "":
+			case a.Search.Submitted != "":
 				switch a.Search.Phase {
 				case state.SearchRecalling:
 					ui.Text(c, "正在查找照片…").FontSize(18).FontWeight(600)
@@ -73,7 +73,7 @@ func Empty(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, topIns
 				}
 			default:
 				ui.Text(c, "没有符合条件的照片").FontSize(18).FontWeight(600)
-				ui.Text(c, "试试其他日期、文件类型或搜索词。").FontSize(12.5).TextColor(t.TextMuted)
+				ui.Text(c, "试试其他日期、文件类型或调整照片描述。").FontSize(12.5).TextColor(t.TextMuted)
 			}
 		})
 	})

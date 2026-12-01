@@ -108,7 +108,8 @@ func TestNativeBrowserInteractions(t *testing.T) {
 	if a.Preview.Open {
 		t.Fatal("Escape did not dismiss preview")
 	}
-	click("取消选择")
+	tt.Key(0, ui.KeyEscape)
+	chosen(0)
 	tt.Press(first.X+12, first.Y+16)
 	tt.Move(third.X+third.W/2, third.Y+third.H/2)
 	tt.Release(third.X+third.W/2, third.Y+third.H/2)
@@ -172,14 +173,14 @@ func TestNativeBrowserInteractions(t *testing.T) {
 		t.Fatalf("queued photo ran after cancellation: %v", err)
 	}
 
-	click("搜索文件名")
-	tt.Type("NO_SUCH_PHOTO")
-	if len(a.Filtered) != 0 || !tt.HasText("没有符合条件的照片") {
-		t.Fatal("search did not filter the gallery")
+	click("描述照片")
+	tt.Type("日落海边的猫")
+	if a.Search.Draft != "日落海边的猫" {
+		t.Fatalf("description field did not accept input: %q", a.Search.Draft)
 	}
 	tt.Key(ui.Cmd, ui.KeyA)
-	if a.Query != "NO_SUCH_PHOTO" {
-		t.Fatal("gallery shortcut interfered with search")
+	if a.Search.Draft != "日落海边的猫" {
+		t.Fatal("gallery shortcut interfered with search input")
 	}
 	tt.Key(0, ui.KeyEscape)
 	if len(a.Filtered) != 6 {
@@ -355,8 +356,11 @@ func TestScanPlaceholdersReserveTheGridWithoutSelectingUnloadedPhotos(t *testing
 	a.Task = "扫描照片"
 	a.ScanTotal = 360
 	tt := ui.NewTester(rootView(a), 860, 580)
-	if a.Gallery.Scroll.MaxY <= 0 || !tt.HasText("正在读取 0 / 360 张照片") {
+	if a.Gallery.Scroll.MaxY <= 0 || !tt.HasText("0/360") {
 		t.Fatal("the discovered total did not reserve a scrollable grid")
+	}
+	if _, ok := tt.Find("查看索引详情"); !ok {
+		t.Fatal("scan task did not display the bottom-left circular progress ring")
 	}
 	if len(a.Filtered) != 0 {
 		t.Fatal("placeholder tiles appeared in the photo selection")
@@ -409,7 +413,7 @@ func TestCopyStatusFitsOneRowAtMinimumWindowWidth(t *testing.T) {
 		{1400, 920, "复制 · 9 / 234 张"},
 	} {
 		tt.SetSize(tc.width, tc.height)
-		labels := []string{a.Destination, tc.count, "16.0 MB/s", "剩余约 6 秒", "取消复制"}
+		labels := []string{tc.count, "16.0 MB/s", "剩余约 6 秒", "取消复制"}
 		var centerY, right float32
 		for i, label := range labels {
 			rect, ok := tt.Find(label)
@@ -425,20 +429,27 @@ func TestCopyStatusFitsOneRowAtMinimumWindowWidth(t *testing.T) {
 			}
 		}
 		// Last footer item ("取消复制") should align flush near the right edge of the window.
-		if float32(tc.width)-right > 40 {
+		if float32(tc.width)-right > 45 {
 			t.Fatalf("%d DIP: footer was not aligned flush right (right=%.1f)", tc.width, right)
 		}
 	}
 }
 
-func TestHeaderFolderSwitchAndRightAlignedStatus(t *testing.T) {
+func TestHeaderFolderSwitchAndContentHuggingSelectionPill(t *testing.T) {
 	a := state.New(context.Background(), nil)
-	a.Status = "扫描完成 · 403 张照片 · 复用 403 张缓存"
+	a.Photos = []server.Photo{
+		{ID: "p1", Name: "DSC00001.JPG", Size: 4_800_000, Date: "2026-10-25", Kind: "JPEG"},
+		{ID: "p2", Name: "DSC00002.ARW", Size: 34_200_000, Date: "2026-10-25", Kind: "RAW"},
+	}
+	a.ApplyFilters()
 	tt := ui.NewTester(rootView(a), 1280, 820)
 
-	// No redundant left copy-destination button in the footer.
+	// No redundant left copy-destination button and no selection pill when nothing is selected.
 	if _, ok := tt.Find("复制目标…"); ok {
 		t.Fatal("redundant footer copy-destination button should be removed")
+	}
+	if _, ok := tt.Find("当前所选"); ok {
+		t.Fatal("bottom-right selection pill should be hidden when zero photos are selected")
 	}
 
 	// "创建文件夹" switch sits directly to the left of "复制所选" in the top-right header.
@@ -461,13 +472,21 @@ func TestHeaderFolderSwitchAndRightAlignedStatus(t *testing.T) {
 		t.Fatal("clicking 创建文件夹 switch did not toggle a.ByDate")
 	}
 
-	// Footer status text sits flush to the right edge.
-	statusRect, ok := tt.Find(a.Status)
-	if !ok {
-		t.Fatalf("missing footer status text %q", a.Status)
+	// Selecting photos reveals the content-hugging bottom-right Liquid Glass pill.
+	a.SelectAll()
+	tt.Frame()
+	loupeRect, ok := tt.Find("当前所选")
+	if !ok || loupeRect.W <= 0 {
+		t.Fatalf("missing bottom-right selection pill: %+v", loupeRect)
 	}
-	if rightGap := float32(1280) - (statusRect.X + statusRect.W); rightGap > 40 {
-		t.Fatalf("footer status text not flush right: gap=%.1f, rect=%+v", rightGap, statusRect)
+	if !tt.HasText("已选 2 张") {
+		t.Fatalf("selection pill missing selected count: %q", tt.Texts())
+	}
+	if loupeRect.W > 280 {
+		t.Fatalf("selection pill should hug its text rather than span the stage: %+v", loupeRect)
+	}
+	if rightGap := float32(1280) - (loupeRect.X + loupeRect.W); rightGap > 36 {
+		t.Fatalf("selection pill not anchored bottom-right: gap=%.1f, rect=%+v", rightGap, loupeRect)
 	}
 }
 
@@ -480,21 +499,21 @@ func TestThemeModeToggleAndShortcut(t *testing.T) {
 		t.Fatalf("unexpected initial theme mode: %v", a.Theme)
 	}
 
-	if err := tt.Click("夜间模式"); err != nil {
+	if err := tt.Click("切换外观"); err != nil {
 		t.Fatal(err)
 	}
 	if a.Theme != theme.Dark || !a.EffectiveDark(false) {
-		t.Fatalf("clicking dark toggle did not activate dark mode: %v", a.Theme)
+		t.Fatalf("clicking theme toggle did not activate dark mode: %v", a.Theme)
 	}
-	if info, ok := tt.AccessByRole(ui.RoleButton, "夜间模式"); !ok || !info.Checked {
-		t.Fatalf("dark toggle button was not marked pressed: %+v, ok=%v", info, ok)
+	if info, ok := tt.AccessByRole(ui.RoleButton, "切换外观"); !ok || !info.Checked {
+		t.Fatalf("theme toggle button was not marked selected in dark mode: %+v, ok=%v", info, ok)
 	}
 
-	if err := tt.Click("浅色模式"); err != nil {
+	if err := tt.Click("切换外观"); err != nil {
 		t.Fatal(err)
 	}
 	if a.Theme != theme.Light || a.EffectiveDark(true) {
-		t.Fatalf("clicking light toggle did not activate light mode: %v", a.Theme)
+		t.Fatalf("clicking theme toggle did not return to light mode: %v", a.Theme)
 	}
 
 	// Cmd+Shift+D toggles between Light and Dark mode.

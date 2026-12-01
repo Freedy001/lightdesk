@@ -37,7 +37,9 @@ func rootView(a *state.Browser) func(*ui.Context) {
 
 		ui.Row(c).Fill().AlignItems(ui.Stretch).Children(func() {
 			sidebar.View(a, c, t, p, vibrant)
-			ui.Box(c).Width(1).FillHeight().Background(p.SidebarBorder)
+			ui.Box(c).Width(1).FillHeight().Background(p.SidebarBorder).Children(func() {
+				ui.Box(c).FillWidth().Height(state.TopBarHeight).DragWindow()
+			})
 			mainStage(a, c, t, p)
 		})
 
@@ -55,7 +57,13 @@ func rootView(a *state.Browser) func(*ui.Context) {
 			c.OnWindowShortcut(ui.Super, ui.KeyBackspace, a.DeleteSelected)
 			c.OnWindowShortcut(0, ui.KeyDelete, a.DeleteSelected)
 			c.OnWindowShortcut(0, ui.KeySpace, a.OpenSelection)
-			c.OnWindowShortcut(0, ui.KeyEscape, a.ClearSelection)
+			c.OnWindowShortcut(0, ui.KeyEscape, func() {
+				if a.Search.IndexPopoverOpen {
+					a.Search.IndexPopoverOpen = false
+					return
+				}
+				a.ClearSelection()
+			})
 		}
 		if d := a.Gallery.Drag; d != nil && d.Transferring {
 			dragTransferBadge(a, c, t, p, d)
@@ -84,9 +92,6 @@ func dragTransferBadge(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Pal
 	inv := 1 - progress
 	ease := 1 - inv*inv*inv
 
-	// Render fanned stack of up to 5 photo thumbnails gathering under the cursor.
-	// Shrink slightly and offset away from the pointer tip while aiming at sidebar folders
-	// so folder names remain clearly readable under the cursor.
 	overSidebar := d.WinPointer.X < state.SidebarWidth+8
 	stackScale := float32(1.0)
 	anchorX, anchorY := d.WinPointer.X, d.WinPointer.Y
@@ -141,7 +146,6 @@ func dragTransferBadge(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Pal
 		})
 	}
 
-	// macOS Photos-style red count pill (or green +N pill when Option-dragging to copy).
 	copyMode := d.Mods&ui.Alt != 0
 	if n > 1 || copyMode {
 		badgeBg := ui.Hex("#FF3B30")
@@ -162,7 +166,6 @@ func dragTransferBadge(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Pal
 		})
 	}
 
-	// Compact Liquid Glass destination pill underneath the stack when hovering a folder.
 	if a.Folders != nil && a.Folders.DropTarget != "" {
 		action := "移动到 "
 		tint := p.GlassAccent
@@ -189,28 +192,26 @@ func dragTransferBadge(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Pal
 func mainStage(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette) {
 	topInset := a.GalleryTopInset()
 	stage := ui.Box(c).Grow(1).MinWidth(0).FillHeight().Background(p.Canvas).Clip()
-	if dropped := stage.DroppedFiles(); len(dropped) > 0 {
+	if dropped := stage.DroppedFiles(); len(dropped) > 0 && !a.Search.DetailsOpen {
 		a.ImportFilesToActiveFolder(dropped)
 	}
-	dragOver := stage.FileDragOver()
+	dragOver := stage.FileDragOver() && !a.Search.DetailsOpen
 	stage.Children(func() {
-		// Layer 1: Full-bleed gallery or empty state (scrolls right under the Liquid Glass bars)
+		// Layer 1: Full-bleed gallery or empty state (scrolls right under the Liquid Glass bar)
 		if a.GalleryCount() > 0 {
 			gallery.View(a, c, t, p, topInset)
 		} else {
 			gallery.Empty(a, c, t, p, topInset)
 		}
 
-		// Layer 2: macOS 26 Liquid Glass scroll edge effects
-		ui.Box(c).Absolute().Top(0).Left(0).Right(0).Height(topInset - 6).PassThrough().
+		// Layer 2: Soft scroll edge fade under floating top command bar
+		ui.Box(c).Absolute().Top(0).Left(0).Right(0).Height(topInset - 4).PassThrough().
 			Material(glass.ScrollEdge{Hard: true, Background: p.ScrollEdgeBg})
-		ui.Box(c).Absolute().Bottom(0).Left(0).Right(0).Height(state.GalleryBottomInset + 12).PassThrough().
-			Material(glass.ScrollEdge{Bottom: true, Background: p.ScrollEdgeBg})
 
-		// Layer 3: Floating top Liquid Glass header & toolbar
+		// Layer 3: Unified single-row floating Liquid Glass command bar
 		toolbar.View(a, c, t, p)
 
-		// Layer 4: Floating bottom Liquid Glass status dock
+		// Layer 4: Bottom-right content-hugging Liquid Glass loupe pill
 		statusbar.View(a, c, t, p)
 
 		// Layer 5: External file drag-and-drop feedback overlay

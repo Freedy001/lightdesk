@@ -87,11 +87,11 @@ func View(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, topInse
 	keys(a, view, layout, h)
 	view.Children(func() {
 		// 用完整内容高度保留滚动范围，只创建本帧视口涉及的卡片。
-		// 照片卡片从上到下是 [缩略图＋右上角勾选框] → [文件名＋格式] → [拍摄时间＋大小]。
+		// 照片卡片从上到下是 [缩略图] → [文件名＋格式] → [拍摄时间＋大小]。
 		// 扫描占位从上到下是 [扫光色块] → [扫光长条] → [静态短条]。
 		ui.Box(c).FillWidth().Height(layout.Content).Shrink(0).Children(func() {
 			for pos := start; pos < ready; pos++ {
-				photoCard(a, c, t, p, pos, layout.Rect(pos), view.Focused())
+				photoCard(a, c, t, p, pos, layout.Rect(pos))
 			}
 			for pos := max(start, ready); pos < end; pos++ {
 				placeholderCard(c.Key(pos), p, layout.Rect(pos))

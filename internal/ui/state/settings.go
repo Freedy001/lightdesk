@@ -5,14 +5,16 @@ import (
 	"path/filepath"
 
 	"github.com/egoist/mygo"
+	"lightdesk/internal/search"
 	"lightdesk/internal/ui/theme"
 	"lightdesk/internal/ui/usersettings"
 )
 
-// LoadUserData loads saved appearance mode and recent source history from dir.
+// LoadUserData loads saved appearance mode, recent source history, and search config paths from dir.
 func (a *Browser) LoadUserData(dir string) error {
 	a.themeFile = filepath.Join(dir, "appearance")
-	a.Search.settingsFile = filepath.Join(dir, "search-models.json")
+	a.Search.configFile = filepath.Join(dir, "search-config.json")
+	a.Search.defaultModelsDir = search.DefaultModelsDir(dir)
 	var themeErr, historyErr error
 	a.Theme, themeErr = theme.ReadMode(a.themeFile)
 	a.History, historyErr = usersettings.ReadSourceHistory(filepath.Join(dir, "source-history.json"))

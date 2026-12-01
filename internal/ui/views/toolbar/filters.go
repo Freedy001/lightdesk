@@ -1,8 +1,7 @@
 package toolbar
 
 import (
-	"fmt"
-	"strings"
+	"time"
 
 	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
@@ -11,96 +10,118 @@ import (
 	"lightdesk/internal/ui/theme"
 )
 
-func filterBar(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette) {
-	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Padding(6, 10).Radius(16).
-		Material(glass.Glass{Tint: p.GlassTint}).Children(func() {
-		FormatSegments(a, c, t)
-		if a.Search.Mode == state.ContentSearch {
+func unifiedGlassBar(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, compact bool) {
+	h := float32(36)
+	gap := float32(6)
+	padH := float32(6)
+	if compact {
+		h, gap, padH = 32, 4, 4
+	}
+	ui.Row(c.Key("unified-glass-bar")).Grow(1).MinWidth(0).Height(h).Padding(0, padH).Radius(999).
+		AlignItems(ui.Center).Gap(gap).
+		Material(glass.Glass{Tint: p.GlassTint}).
+		Border(1, p.GlassBorder).
+		InsetShadow(0, 1, 0, 0, p.CardInsetHi).
+		Shadow(0, 6, 22, 0, p.CardShadow).
+		Children(func() {
+			FormatSegments(a, c, t, p)
+			ui.Box(c).Size(1, 14).Shrink(0).Background(p.HairlineStrong)
+
+			// Borderless integrated content search
+			placeholder := "按画面描述搜索，如雪山日出、徒步剪影"
+			if !a.Search.HasModel() {
+				placeholder = "在左下角设置模型后按画面搜索…"
+			}
 			ui.SearchField(c.Key("content"), &a.Search.Draft).Bind(&a.Search.Field).
-				Placeholder("描述照片，如「穿红衣服、手拿咖啡杯的人」").Label("描述照片").
-				MinWidth(120).Grow(1).OnChange(a.SearchDraftChanged).OnSubmit(a.SubmitContentSearch)
-			miniGlassAction(a, c, t, p, "搜索", !a.Search.CanSearch() || strings.TrimSpace(a.Search.Draft) == "", a.SubmitContentSearch)
-		} else {
-			ui.SearchField(c.Key("filename"), &a.Query).Bind(&a.Search.Field).Placeholder("搜索文件名…").Label("搜索文件名").
-				MinWidth(100).Grow(1).OnChange(a.ApplyFilters)
-		}
-		ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-			ui.Icon(c, icons.ImageSize).FontSize(13).TextColor(t.TextMuted).Tooltip("缩略图大小")
-			ui.Slider(c, &a.TileWidth, 130, 280).Width(60).Label("缩略图大小").
-				OnChange(func() {
-					if a.Gallery.Drag != nil {
-						if a.Gallery.Drag.Moved {
-							a.RestoreSelection(a.Gallery.Drag.Base)
+				Placeholder(placeholder).Label("描述照片").
+				Background(ui.Transparent).Border(0, ui.Transparent).
+				MinWidth(70).Grow(1).
+				OnChange(a.SearchDraftChanged).OnSubmit(a.SubmitContentSearch)
+
+			inlineSearchChip(a, c, t, p)
+
+			ui.Box(c).Size(1, 14).Shrink(0).Background(p.HairlineStrong)
+
+			// Compact optical zoom slider
+			sliderW := float32(52)
+			if compact {
+				sliderW = 40
+			}
+			ui.Row(c).AlignItems(ui.Center).Gap(5).Padding(0, 4).Shrink(0).Tooltip("调整缩略图尺寸").Children(func() {
+				ui.Icon(c, icons.ImageSize).FontSize(13).TextColor(t.TextMuted)
+				ui.Slider(c, &a.TileWidth, 130, 280).Width(sliderW).Label("缩略图大小").
+					OnChange(func() {
+						if a.Gallery.Drag != nil {
+							if a.Gallery.Drag.Moved {
+								a.RestoreSelection(a.Gallery.Drag.Base)
+							}
+							a.Gallery.Drag = nil
 						}
-						a.Gallery.Drag = nil
-					}
-				})
+					})
+			})
 		})
-		if a.Search.Mode == state.FilenameSearch {
-			ui.Select(c, &a.Order, []string{"最新优先", "最早优先"}).Label("拍摄日期排序").
-				OnChange(a.ApplyFilters)
-		}
-	})
 }
 
-func FormatSegments(a *state.Browser, c *ui.Context, t *ui.Theme) {
+func FormatSegments(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette) {
 	labels := [...]string{"全部", "RAW", "JPEG", "其他"}
-	const width = 52
+	const width = 42
 	const inset = 2
 	parts := ui.SegmentedBase(c, &a.Kind, len(labels))
-	parts.Track.Padding(inset).Radius(9).Background(t.Surface).Border(1, t.Border).
-		Label("图片格式").OnChange(a.ApplyFilters).Children(func() {
+	parts.Track.Padding(inset).Radius(999).Background(p.SegmentTrackBg).
+		Label("图片格式").Shrink(0).OnChange(a.ApplyFilters).Children(func() {
+		lastKind := ui.Local(parts.Track, "last-kind", func() int { return a.Kind })
+		switchRun := ui.Local(parts.Track, "switch-run", func() int { return 0 })
+		if *lastKind != a.Kind {
+			*lastKind = a.Kind
+			*switchRun++
+		}
+
 		highlight := ui.Box(c.Key("highlight")).Absolute().Top(inset).Bottom(inset).Width(width).
-			Radius(7).Background(t.SurfacePressed).ZIndex(-1).PassThrough().Transition(theme.SwitchMotion)
+			Radius(999).
+			Material(glass.Glass{Style: glass.Clear, Tint: p.SegmentPillTint}).
+			Border(1, p.SegmentPillBdr).
+			InsetShadow(0, 1, 0, 0, p.SegmentPillHi).
+			Shadow(0, 2, 7, 0, p.SegmentPillShd).
+			ZIndex(-1).PassThrough().
+			Transition(theme.SwitchMotion)
+
+		anyPressed := false
 		for i, label := range labels {
-			segment := parts.Segment(i).Width(width).Padding(4, 0).Center().Label(label)
-			text := t.TextMuted
-			if i == a.Kind || segment.Hovered() {
-				text = t.Text
+			segment := parts.Segment(i).Width(width).Padding(3.5, 0).Center().Label(label)
+			if segment.Pressed() {
+				anyPressed = true
+			}
+			textCol := t.TextMuted
+			weight := 500
+			if i == a.Kind {
+				textCol = t.Text
+				if p.Dark {
+					textCol = p.GlassText
+				}
+				weight = 600
+			} else if segment.Hovered() {
+				textCol = t.Text
 			}
 			segment.Children(func() {
-				ui.Text(c, label).FontSize(12.5).FontWeight(550).SingleLine().TextColor(text)
+				txt := ui.Text(c, label).FontSize(11.5).FontWeight(weight).SingleLine()
+				txt.TextColor(txt.AnimateColor("col", textCol, theme.TextColorEase))
 			})
 		}
+
 		highlight.Left(float32(a.Kind*width + inset))
-	})
-}
-
-func selectionBar(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette) {
-	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Padding(0, 4).PassThrough().Children(func() {
-		label := fmt.Sprintf("%d 张照片", len(a.Filtered))
-		if total := a.GalleryCount(); total > len(a.Filtered) {
-			label = fmt.Sprintf("%d / %d 张照片", len(a.Filtered), total)
+		if *switchRun > 0 {
+			sx := highlight.Keyframes("glide", []ui.Keyframe{
+				{Value: 1},
+				{At: 95 * time.Millisecond, Value: 1.07, Ease: ui.EaseOut},
+				{At: 260 * time.Millisecond, Value: 1, Ease: ui.EaseInOut},
+			}, ui.KeyframeOptions{Run: *switchRun})
+			sy := 1 + (sx-1)*0.45
+			highlight.Scale(sx, sy)
 		}
-		if status := searchResultLabel(a); status != "" {
-			label = status
+		pose := ui.Pose{}
+		if anyPressed {
+			pose = ui.Pose{Scale: 1.04}
 		}
-		ui.Box(c).Padding(3, 9).Radius(999).Material(glass.Glass{Tint: p.GlassTint}).Children(func() {
-			ui.Text(c, label).FontSize(11.5).FontWeight(600).SingleLine().Role(ui.RoleStatus).
-				ContentTransition(ui.ContentTransition{Numeric: true})
-		})
-		if a.Search.Mode == state.ContentSearch {
-			searchResultAction(a, c, t, p)
-		} else if width, _ := c.Size(); width >= 1120 {
-			ui.Text(c, "拖动框选 · ⌘/Ctrl 多选 · 空格预览 · ⌘⇧D 切换外观").
-				FontSize(11).TextColor(t.TextMuted).SingleLine()
-		}
-		ui.Box(c).Grow(1).PassThrough()
-		miniGlassAction(a, c, t, p, "全选", len(a.Filtered) == 0, a.SelectAll)
-		miniGlassAction(a, c, t, p, "取消选择", len(a.Selected) == 0, a.ClearSelection)
-	})
-}
-
-func miniGlassAction(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, label string, disabled bool, onClick func()) {
-	btn := ui.ButtonBase(c).Padding(4, 10).Radius(999).AlignItems(ui.Center).Cursor(ui.CursorPointer).
-		Disabled(disabled).Label(label).
-		Material(glass.Glass{Tint: p.GlassTint, Interactive: !disabled}).
-		OnClick(onClick)
-	btn.Children(func() {
-		col := t.Text
-		if disabled {
-			col = t.TextMuted
-		}
-		ui.Text(c, label).FontSize(11.5).FontWeight(500).TextColor(col).SingleLine()
+		highlight.AnimatePose(pose, ui.Snappy)
 	})
 }

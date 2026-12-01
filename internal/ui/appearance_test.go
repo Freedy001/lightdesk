@@ -1,12 +1,14 @@
 package ui
 
 import (
+	"fmt"
 	"image"
 	"image/color"
 	"lightdesk/internal/ui/state"
 	"lightdesk/internal/ui/theme"
 	"lightdesk/internal/ui/views/sidebar"
 	"lightdesk/internal/ui/views/toolbar"
+	"math"
 	"testing"
 	"time"
 
@@ -67,35 +69,90 @@ func TestPortraitBackdropFollowsTheme(t *testing.T) {
 	}
 }
 
+func TestGalleryClearsSelectionBorderOnBlankClick(t *testing.T) {
+	a := state.New(t.Context(), nil)
+	a.Theme = theme.Dark
+	a.SetLibrary(server.Result{Root: "/photos", Photos: []server.Photo{
+		{ID: "first", Name: "first.jpg", Date: "2026-10-25", Kind: "JPEG"},
+		{ID: "second", Name: "second.jpg", Date: "2026-10-25", Kind: "JPEG"},
+	}})
+	tt := ui.NewTesterWith(rootView(a), 1100, 660, ui.TesterOptions{
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	card, ok := tt.AccessByRole(ui.RoleListItem, a.Photos[a.Filtered[0]].Name)
+	if !ok {
+		t.Fatal("missing first photo card")
+	}
+	r := card.Bounds
+	y := r.Y + r.H/2
+	borderColor := func() color.RGBA {
+		return tt.Image().RGBAAt(int(r.X), int(y))
+	}
+	idleBorder := borderColor()
+
+	tt.ClickAt(r.X+16, y)
+	tt.Move(r.X-10, y)
+	tt.Advance(time.Second)
+	if len(a.Selected) != 1 || borderColor() == idleBorder {
+		t.Fatal("clicking the card did not highlight its border")
+	}
+
+	tt.ClickAt(r.X-10, y)
+	tt.Advance(time.Second)
+	if len(a.Selected) != 0 {
+		t.Fatal("clicking the gallery gutter did not clear the selection")
+	}
+	if got := borderColor(); got != idleBorder {
+		t.Errorf("deselected card has border color %v, want idle color %v", got, idleBorder)
+	}
+
+	tt.Key(0, ui.KeyRight)
+	if !a.IsSelected(a.Filtered[1]) {
+		t.Fatal("keyboard navigation did not select the next photo after clearing the selection")
+	}
+}
+
 func TestFilterIndicatorsSlide(t *testing.T) {
 	a := state.New(t.Context(), nil)
-	theme := ui.LightTheme()
-	theme.Accent = ui.Hex("#116D9D")
-	theme.SurfacePressed = ui.Hex("#D95431")
+	uiTheme := ui.LightTheme()
+	uiTheme.Accent = ui.Hex("#116D9D")
+	pal := theme.Palette{
+		SegmentTrackBg:  ui.RGBA(24, 24, 27, 0.06),
+		SegmentPillTint: ui.Hex("#D95431"),
+		SegmentPillBdr:  ui.Hex("#D95431"),
+		SegmentPillHi:   ui.RGBA(255, 255, 255, 0.2),
+		SegmentPillShd:  ui.Transparent,
+	}
 	tt := ui.NewTester(func(c *ui.Context) {
-		c.SetTheme(theme)
+		c.SetTheme(uiTheme)
 		ui.Column(c).Padding(12).Gap(12).AlignItems(ui.Start).Children(func() {
-			sidebar.Tabs(a, c, theme)
-			toolbar.FormatSegments(a, c, theme)
+			sidebar.Tabs(a, c, uiTheme)
+			toolbar.FormatSegments(a, c, uiTheme, pal)
 		})
 	}, 360, 160)
 
-	center := func(want color.RGBA) float64 {
+	center := func(match func(color.RGBA) bool) float64 {
 		t.Helper()
 		img := tt.Image()
 		sum, count := 0, 0
 		for y := img.Bounds().Min.Y; y < img.Bounds().Max.Y; y++ {
 			for x := img.Bounds().Min.X; x < img.Bounds().Max.X; x++ {
-				if img.RGBAAt(x, y) == want {
+				if match(img.RGBAAt(x, y)) {
 					sum += x
 					count++
 				}
 			}
 		}
 		if count == 0 {
-			t.Fatalf("indicator color %v not found", want)
+			t.Fatal("indicator pixels not found")
 		}
 		return float64(sum) / float64(count)
+	}
+	isAccent := func(p color.RGBA) bool {
+		return p == color.RGBA{R: 0x11, G: 0x6D, B: 0x9D, A: 255}
+	}
+	isCoralGlass := func(p color.RGBA) bool {
+		return int(p.R)-int(p.B) > 80 && p.R > 160
 	}
 	click := func(label string) {
 		t.Helper()
@@ -106,17 +163,17 @@ func TestFilterIndicatorsSlide(t *testing.T) {
 
 	for _, tc := range []struct {
 		label string
-		color color.RGBA
+		match func(color.RGBA) bool
 	}{
-		{"文件夹", color.RGBA{R: 0x11, G: 0x6D, B: 0x9D, A: 255}},
-		{"RAW", color.RGBA{R: 0xD9, G: 0x54, B: 0x31, A: 255}},
+		{"文件夹", isAccent},
+		{"RAW", isCoralGlass},
 	} {
-		start := center(tc.color)
+		start := center(tc.match)
 		click(tc.label)
 		tt.Advance(55 * time.Millisecond)
-		moving := center(tc.color)
-		tt.Advance(200 * time.Millisecond)
-		end := center(tc.color)
+		moving := center(tc.match)
+		tt.Advance(320 * time.Millisecond)
+		end := center(tc.match)
 		if !(start < moving && moving < end) {
 			t.Errorf("%s indicator centers = %.1f, %.1f, %.1f", tc.label, start, moving, end)
 		}
@@ -146,11 +203,144 @@ func TestFilterIndicatorsSlide(t *testing.T) {
 
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	click("全部")
-	c := color.RGBA{R: 0xD9, G: 0x54, B: 0x31, A: 255}
-	immediate := center(c)
-	tt.Advance(200 * time.Millisecond)
-	if settled := center(c); immediate != settled {
+	immediate := center(isCoralGlass)
+	tt.Advance(320 * time.Millisecond)
+	if settled := center(isCoralGlass); math.Abs(immediate-settled) > 0.5 {
 		t.Errorf("reduced-motion indicator moved from %.1f to %.1f", immediate, settled)
+	}
+}
+
+func TestDarkModeFormatHighlightContrastAndSlide(t *testing.T) {
+	a := state.New(t.Context(), nil)
+	a.Theme = theme.Dark
+	a.SetLibrary(server.Result{Root: "/photos", Photos: []server.Photo{
+		{ID: "p1", Name: "IMG_0001.JPG", Date: "2026-10-25", Kind: "JPEG"},
+		{ID: "p2", Name: "IMG_0002.ARW", Date: "2026-10-25", Kind: "RAW"},
+	}})
+	tt := ui.NewTester(rootView(a), 1200, 720)
+
+	allSeg, ok := tt.AccessByRole(ui.RoleRadio, "全部")
+	if !ok {
+		t.Fatal("missing 全部 segment")
+	}
+	rawSeg, ok := tt.AccessByRole(ui.RoleRadio, "RAW")
+	if !ok {
+		t.Fatal("missing RAW segment")
+	}
+	jpegSeg, ok := tt.AccessByRole(ui.RoleRadio, "JPEG")
+	if !ok {
+		t.Fatal("missing JPEG segment")
+	}
+	otherSeg, ok := tt.AccessByRole(ui.RoleRadio, "其他")
+	if !ok {
+		t.Fatal("missing 其他 segment")
+	}
+	allRect, rawRect, jpegRect, otherRect := allSeg.Bounds, rawSeg.Bounds, jpegSeg.Bounds, otherSeg.Bounds
+
+	// Sample the strip right below the top edge of a segment (inside the pill, above text glyphs)
+	// to verify the dark-mode glass highlight stands out clearly from inactive segments.
+	avgLuma := func(r ui.Rect) float64 {
+		img := tt.Image()
+		var sum float64
+		var n int
+		y0, y1 := int(r.Y)+2, int(r.Y)+6
+		x0, x1 := int(r.X)+6, int(r.X+r.W)-6
+		for y := y0; y < y1; y++ {
+			for x := x0; x < x1; x++ {
+				p := img.RGBAAt(x, y)
+				sum += 0.2126*float64(p.R) + 0.7152*float64(p.G) + 0.0722*float64(p.B)
+				n++
+			}
+		}
+		if n == 0 {
+			t.Fatalf("empty sample rect for %+v", r)
+		}
+		return sum / float64(n)
+	}
+
+	activeLuma := avgLuma(allRect)
+	inactiveLuma := avgLuma(rawRect)
+	if activeLuma-inactiveLuma < 35 {
+		t.Fatalf("dark-mode active format glass highlight too dim: active=%.1f inactive=%.1f (delta=%.1f)",
+			activeLuma, inactiveLuma, activeLuma-inactiveLuma)
+	}
+
+	// Track the brightest horizontal centroid across the segment track strip while switching 全部 -> JPEG.
+	trackTop, trackBot := int(allRect.Y)+2, int(allRect.Y)+6
+	trackLeft, trackRight := int(allRect.X), int(otherRect.X+otherRect.W)
+	brightCenter := func() float64 {
+		img := tt.Image()
+		var wSum, xSum float64
+		for y := trackTop; y < trackBot; y++ {
+			for x := trackLeft; x < trackRight; x++ {
+				p := img.RGBAAt(x, y)
+				l := 0.2126*float64(p.R) + 0.7152*float64(p.G) + 0.0722*float64(p.B)
+				if l > inactiveLuma+25 {
+					w := l - inactiveLuma
+					xSum += float64(x) * w
+					wSum += w
+				}
+			}
+		}
+		if wSum == 0 {
+			t.Fatal("dark-mode format highlight pill not visible in track")
+		}
+		return xSum / wSum
+	}
+
+	startX := brightCenter()
+	tt.ClickAt(jpegRect.X+jpegRect.W/2, jpegRect.Y+jpegRect.H/2)
+	tt.Advance(55 * time.Millisecond)
+	midX := brightCenter()
+	tt.Advance(320 * time.Millisecond)
+	endX := brightCenter()
+	if !(startX < midX && midX < endX) {
+		t.Fatalf("dark-mode format highlight did not glide smoothly: start=%.1f mid=%.1f end=%.1f", startX, midX, endX)
+	}
+	if gotActive, gotInactive := avgLuma(jpegRect), avgLuma(allRect); gotActive-gotInactive < 35 {
+		t.Fatalf("after switching to JPEG, dark-mode highlight contrast too low: jpeg=%.1f all=%.1f", gotActive, gotInactive)
+	}
+}
+
+func TestSearchBarWidthStableAcrossFormatSwitches(t *testing.T) {
+	a := state.New(t.Context(), nil)
+	photos := make([]server.Photo, 0, 1249)
+	for i := range 1234 {
+		photos = append(photos, server.Photo{
+			ID: fmt.Sprintf("jpg-%04d", i), Name: fmt.Sprintf("DSC%04d.JPG", i),
+			Date: "2026-10-25", Kind: "JPEG",
+		})
+	}
+	for i := range 15 {
+		photos = append(photos, server.Photo{
+			ID: fmt.Sprintf("raw-%02d", i), Name: fmt.Sprintf("DSC%04d.ARW", i),
+			Date: "2026-10-25", Kind: "RAW",
+		})
+	}
+	a.SetLibrary(server.Result{Root: "/photos", Photos: photos})
+	tt := ui.NewTester(rootView(a), 1280, 720)
+
+	for _, width := range []int{1280, 860} {
+		tt.SetSize(width, 640)
+		if err := tt.Click("全部"); err != nil {
+			t.Fatal(err)
+		}
+		base, ok := tt.Find("描述照片")
+		if !ok || base.W <= 0 {
+			t.Fatalf("%d DIP: search field missing: %+v", width, base)
+		}
+		for _, label := range []string{"RAW", "JPEG", "其他", "全部"} {
+			if err := tt.Click(label); err != nil {
+				t.Fatal(err)
+			}
+			got, ok := tt.Find("描述照片")
+			if !ok {
+				t.Fatalf("%d DIP (%s): search field missing", width, label)
+			}
+			if math.Abs(float64(got.X-base.X)) > 0.5 || math.Abs(float64(got.W-base.W)) > 0.5 {
+				t.Fatalf("%d DIP (%s): search field shifted/resized from %+v to %+v", width, label, base, got)
+			}
+		}
 	}
 }
 

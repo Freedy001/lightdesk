@@ -62,7 +62,7 @@ func placeholderCard(c *ui.Context, p theme.Palette, bounds ui.Rect) {
 	})
 }
 
-func photoCard(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, pos int, bounds ui.Rect, focused bool) {
+func photoCard(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, pos int, bounds ui.Rect) {
 	i := a.Filtered[pos]
 	photo := a.Photos[i]
 	selected := a.IsSelected(i)
@@ -130,19 +130,14 @@ func photoCard(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, po
 	hovered := card.Hovered() && a.Gallery.Drag == nil
 	bg, border := p.CardBg, p.CardBorder
 	borderW := float32(1)
-	if selected {
-		bg, border = p.CardSelected, t.Accent
-		borderW = 2
-		card.Shadow(0, 6, 22, 0, t.Accent.Alpha(0.28))
-	} else if focused && pos == a.Cursor {
-		bg, border = p.CardHoverBg, t.Accent.Alpha(0.85)
-		borderW = 1.5
-		card.Shadow(0, 6, 18, 0, p.CardHoverShd)
-	} else if hovered {
+	if hovered {
 		bg, border = p.CardHoverBg, p.CardHoverBdr
 		card.Shadow(0, 10, 24, 0, p.CardHoverShd)
 	} else {
 		card.Shadow(0, 2, 10, 0, p.CardShadow)
+	}
+	if selected {
+		border, borderW = t.Accent, 2
 	}
 	card.Background(bg).Border(borderW, border).
 		InsetShadow(0, 1, 0, 0, p.CardInsetHi).

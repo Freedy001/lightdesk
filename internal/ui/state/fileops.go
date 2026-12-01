@@ -154,7 +154,7 @@ func (a *Browser) applyImportResult(folderName string, res server.ImportResult, 
 	if len(res.Added) > 0 {
 		a.AppendScanPhotos(res.Added)
 		a.refreshSearchIndex(search.IndexOptions{})
-		if !a.contentResultsActive() {
+		if !a.ContentResultsActive() {
 			addedIDs := make(map[string]bool, len(res.Added))
 			for _, p := range res.Added {
 				addedIDs[p.ID] = true
@@ -446,7 +446,7 @@ func (a *Browser) Undo() {
 				if len(res.Restored) > 0 {
 					a.AppendScanPhotos(res.Restored)
 					a.refreshSearchIndex(search.IndexOptions{})
-					if !a.contentResultsActive() {
+					if !a.ContentResultsActive() {
 						restoredIDs := make(map[string]bool, len(res.Restored))
 						for _, p := range res.Restored {
 							restoredIDs[p.ID] = true
