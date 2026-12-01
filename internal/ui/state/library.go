@@ -11,6 +11,11 @@ import (
 func (a *Browser) SetLibrary(result server.Result) {
 	a.ClosePreview()
 	a.ResetPreviewCache()
+	a.Thumbnails.Reset(a.Ctx)
+	a.replaceLibrary(result)
+}
+
+func (a *Browser) replaceLibrary(result server.Result) {
 	a.UndoStack = nil
 	a.Gallery.Drag = nil
 	a.Root, a.Warnings = result.Root, result.Warnings
@@ -29,7 +34,6 @@ func (a *Browser) SetLibrary(result server.Result) {
 	a.Gallery.Scroll.Y = 0
 	a.Gallery.LastScrollY = 0
 	a.Gallery.ScrollDir = 0
-	a.Thumbnails.Reset(a.Ctx)
 	a.AppendScanPhotos(result.Photos)
 }
 
@@ -43,7 +47,8 @@ func (a *Browser) matches(p server.Photo) bool {
 	}
 	return a.Kind == AllPhotos || a.Kind == RawPhotos && p.Kind == "RAW" ||
 		a.Kind == JPEGPhotos && p.Kind == "JPEG" ||
-		a.Kind == OtherPhotos && p.Kind != "RAW" && p.Kind != "JPEG"
+		a.Kind == OtherPhotos && p.Kind != "RAW" && p.Kind != "JPEG" && !p.IsVideo() ||
+		a.Kind == Videos && p.IsVideo()
 }
 
 func (a *Browser) compareFiltered(i, j int) int {
@@ -90,7 +95,9 @@ func (a *Browser) AppendScanPhotos(photos []server.Photo) {
 	contentResults := a.ContentResultsActive()
 	for i, p := range photos {
 		a.dateCounts[p.Date]++
-		a.Folders.Counts[filepath.Dir(p.Path)]++
+		if p.Path != "" {
+			a.Folders.Counts[filepath.Dir(p.Path)]++
+		}
 		a.TotalBytes += p.Size
 		if !contentResults && a.matches(p) {
 			matches = append(matches, start+i)
@@ -162,6 +169,9 @@ func (a *Browser) SnapshotLibrary() func() {
 }
 
 func (a *Browser) GalleryCount() int {
+	if a.SystemAlbumLoading() {
+		return 0
+	}
 	if !a.ContentResultsActive() && !a.HasSidebarFilter() && a.Kind == AllPhotos {
 		return max(a.ScanTotal, len(a.Filtered))
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 )
 
 // Error returns a user-facing error message, translating context cancellation.
@@ -24,4 +25,16 @@ func Bytes(n int64) string {
 	default:
 		return fmt.Sprintf("%.0f KB", float64(n)/(1<<10))
 	}
+}
+
+// Duration formats a clip length in minutes and seconds, or hours for long clips.
+func Duration(seconds float64) string {
+	if seconds <= 0 || math.IsNaN(seconds) || math.IsInf(seconds, 0) {
+		return "–:–"
+	}
+	total := max(1, int64(math.Round(seconds)))
+	if total >= 3600 {
+		return fmt.Sprintf("%d:%02d:%02d", total/3600, total/60%60, total%60)
+	}
+	return fmt.Sprintf("%d:%02d", total/60, total%60)
 }

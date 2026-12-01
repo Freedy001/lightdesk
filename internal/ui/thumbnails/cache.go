@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	_ "golang.org/x/image/tiff" // Register TIFF for the MyGo bitmap decoder.
 	"lightdesk/internal/server"
+	"lightdesk/internal/server/platform"
 )
 
 const (
@@ -138,6 +139,13 @@ func (c *Cache) Put(id string, bitmap *ui.Bitmap) {
 	}
 	c.putEntry(id, bitmap, side)
 	c.evict()
+}
+
+// Retry removes a failed marker so a visible tile is requested on the next frame.
+func (c *Cache) Retry(id string) {
+	if entry := c.items[id]; entry != nil && entry.item.Bitmap == nil {
+		c.removeEntry(entry)
+	}
 }
 
 // Flush synchronously commits any background-decoded thumbnails already waiting
@@ -339,11 +347,13 @@ func (c *Cache) workerLoop(run *runState) {
 		jobCancel()
 
 		run.mu.Lock()
-		if cur, ok := run.inFlight[job.photo.ID]; ok && cur.seq == seq {
+		cur, current := run.inFlight[job.photo.ID]
+		current = current && cur.seq == seq
+		if current {
 			delete(run.inFlight, job.photo.ID)
 		}
 		triggerFlush := false
-		if !canceled && run.ctx.Err() == nil {
+		if current && !cur.canceled && !canceled && run.ctx.Err() == nil {
 			run.completed = append(run.completed, thumbResult{
 				id:      job.photo.ID,
 				bitmap:  bitmap,
@@ -499,6 +509,9 @@ func ReadGridSized(ctx context.Context, lib *server.Library, photo server.Photo,
 	if maxSide <= 0 {
 		maxSide = DefaultGridSide
 	}
+	if photo.AssetID != "" {
+		return ReadSystemBitmap(ctx, photo.AssetID, maxSide, nil)
+	}
 	rgba, err := lib.GridThumbnail(ctx, photo.ID, maxSide)
 	if err != nil {
 		return nil, err
@@ -523,6 +536,15 @@ func ReadBitmap(ctx context.Context, lib *server.Library, id string, maxSide int
 		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return ui.DecodeBitmapScaled(data, maxSide)
+}
+
+// ReadSystemBitmap decodes a PhotoKit result without writing it to the disk cache.
+func ReadSystemBitmap(ctx context.Context, assetID string, maxSide int, progress func(float64)) (*ui.Bitmap, error) {
+	data, err := platform.SystemPhotoImage(ctx, assetID, maxSide, progress)
+	if err != nil {
 		return nil, err
 	}
 	return ui.DecodeBitmapScaled(data, maxSide)

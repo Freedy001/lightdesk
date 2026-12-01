@@ -35,6 +35,18 @@ func Empty(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, topIns
 			case a.Task == "扫描照片":
 				ui.Text(c, "正在读取照片…").FontSize(17).FontWeight(600)
 				ui.Spinner(c).Size(18, 18)
+			case a.SystemPhotos.Active:
+				switch {
+				case a.SystemPhotos.Loading:
+					ui.Text(c, "正在读取系统照片图库…").FontSize(17).FontWeight(600)
+					ui.Spinner(c).Size(18, 18)
+				case a.SystemPhotos.Error != "":
+					ui.Text(c, "无法打开系统照片图库").FontSize(18).FontWeight(600)
+					ui.Text(c, a.SystemPhotos.Error).FontSize(12.5).TextColor(t.TextMuted).TextAlign(ui.Center)
+					ui.Button(c, "重试").OnClick(a.RetrySystemPhotos)
+				default:
+					ui.Text(c, "没有符合条件的照片或视频").FontSize(18).FontWeight(600)
+				}
 			case a.Root == "":
 				ui.Text(c, "打开相机或照片文件夹").FontSize(19).FontWeight(600)
 				ui.Text(c, "连接 A7C 时，请将 USB 连接模式设为「海量存储器」。").

@@ -3,5 +3,10 @@
   "identifier": "local.a7c-browser",
   "version": "0.1.0",
   "icon": "build/appicon.png",
-  "out": "build/bin"
+  "out": "build/bin",
+  "macos": {
+    "infoPlist": {
+      "NSPhotoLibraryUsageDescription": "Lightdesk 需要读取系统照片图库，以浏览照片、相簿和收藏，并播放视频。"
+    }
+  }
 }

@@ -1055,6 +1055,9 @@ func (a *Browser) SearchDraftChanged() {
 }
 
 func (a *Browser) SubmitContentSearch() {
+	if a.SystemPhotos.Active {
+		return
+	}
 	s := &a.Search
 	if !s.HasModel() {
 		a.OpenSearchSettings()
@@ -1243,5 +1246,5 @@ func (a *Browser) setSearchResults(photos []server.Photo, preserve bool) {
 }
 
 func (a *Browser) ContentResultsActive() bool {
-	return a.Search.Submitted != ""
+	return !a.SystemPhotos.Active && a.Search.Submitted != ""
 }

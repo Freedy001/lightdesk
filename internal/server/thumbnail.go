@@ -84,6 +84,29 @@ func (l *Library) GridThumbnail(ctx context.Context, id string, maxSide int) (*i
 		}
 	}
 
+	if photo.IsVideo() {
+		f, err := source(root, photo)
+		if err != nil {
+			return nil, err
+		}
+		f.Close()
+		data, err := platform.VideoCover(photo.Path, diskSide)
+		if err != nil {
+			return nil, err
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		rgba := decodeThumbnailRGBA(data, maxSide)
+		if rgba == nil {
+			return nil, fmt.Errorf("无法解码视频封面：%s", photo.Name)
+		}
+		if cacheFile != "" {
+			writeJPEGThumbnail(cacheFile, data, nil)
+		}
+		return rgba, nil
+	}
+
 	data, err := l.readThumbnailSource(ctx, root, photo)
 	if err != nil {
 		return nil, err
@@ -214,6 +237,9 @@ func (l *Library) DecodePreview(ctx context.Context, id string, maxSide int) (*i
 	root, photo, ok := l.previewPhoto(id)
 	if !ok {
 		return nil, os.ErrNotExist
+	}
+	if photo.IsVideo() {
+		return nil, fmt.Errorf("请使用视频播放器打开：%s", photo.Name)
 	}
 	var (
 		data []byte

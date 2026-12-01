@@ -84,9 +84,21 @@ func photoCard(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, po
 			copyLabel = fmt.Sprintf("复制 (%d 张)", n)
 			deleteLabel = fmt.Sprintf("删除 (%d 张)", n)
 		}
-		if m.Item("预览照片").Chosen() {
+		openLabel := "预览照片"
+		if photo.IsVideo() {
+			openLabel = "播放视频"
+		}
+		if m.Item(openLabel).Chosen() {
 			a.Preview.Dir = 0
 			a.OpenPreview(i, pos)
+		}
+		if photo.AssetID != "" {
+			if item, ready := a.Thumbnails.Lookup(photo.ID); ready && item.Bitmap == nil {
+				if m.Item("重试缩略图").Chosen() {
+					a.Thumbnails.Retry(photo.ID)
+				}
+			}
+			return
 		}
 		m.Separator()
 		if m.Item(copyLabel).Shortcut(ui.Cmd, ui.KeyC).Disabled(n == 0).Chosen() {
@@ -183,6 +195,8 @@ func photoCard(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, po
 				case 2:
 					img.AnimatePose(ui.Pose{}, ui.Smooth)
 				}
+			} else if ready && photo.AssetID != "" {
+				ui.Button(c, "重试缩略图").FontSize(11).OnClick(func() { a.Thumbnails.Retry(photo.ID) })
 			} else if ready {
 				ui.Text(c, "无可用预览").FontSize(11.5).TextColor(t.TextMuted)
 			} else {
@@ -194,6 +208,13 @@ func photoCard(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, po
 					emblemCol = ui.RGBA(203, 213, 225, alpha*0.85)
 				}
 				ui.Icon(c, icons.Mountain).FontSize(22).TextColor(emblemCol)
+			}
+			if photo.IsVideo() {
+				ui.Row(c).Absolute().Right(5).Bottom(5).Gap(4).AlignItems(ui.Center).
+					Padding(3, 5).Radius(5).Background(ui.RGBA(0, 0, 0, 0.72)).PassThrough().Children(func() {
+					ui.Icon(c, icons.Play).FontSize(10).TextColor(ui.Hex("#FFFFFF"))
+					ui.Text(c, format.Duration(photo.Duration)).FontSize(10).TextColor(ui.Hex("#FFFFFF")).SingleLine()
+				})
 			}
 		})
 
@@ -218,7 +239,9 @@ func photoCard(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, po
 			}
 			ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
 				ui.Text(c, taken).Grow(1).MinWidth(0).SingleLine().FontSize(10.5).TextColor(t.TextMuted)
-				ui.Text(c, format.Bytes(photo.Size)).FontSize(10.5).TextColor(t.TextMuted)
+				if photo.AssetID == "" {
+					ui.Text(c, format.Bytes(photo.Size)).FontSize(10.5).TextColor(t.TextMuted)
+				}
 			})
 		})
 	})

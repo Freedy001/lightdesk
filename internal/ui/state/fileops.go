@@ -30,6 +30,9 @@ func (a *Browser) selectedIndicesOrdered() []int {
 // SelectedPhotoPaths returns absolute paths for the selected photos (or the
 // active preview photo when nothing is selected in the grid).
 func (a *Browser) SelectedPhotoPaths() []string {
+	if a.SystemPhotos.Active {
+		return nil
+	}
 	chosen := a.selectedIndicesOrdered()
 	if len(chosen) == 0 && a.Preview.Open && a.Preview.Photo >= 0 && a.Preview.Photo < len(a.Photos) {
 		return []string{a.Photos[a.Preview.Photo].Path}
@@ -72,6 +75,9 @@ func (a *Browser) CanImportToFolder() bool {
 // PasteFromClipboard pastes image files or raw PNG image data from the system
 // clipboard into the currently selected folder.
 func (a *Browser) PasteFromClipboard(c *ui.Context) {
+	if a.SystemPhotos.Active {
+		return
+	}
 	if a.ActiveFolder() == "" {
 		a.Status = "当前页面不支持粘贴，请先在「文件夹」中选择目标文件夹"
 		return
@@ -110,7 +116,7 @@ func (a *Browser) ImportFilesToActiveFolder(paths []string) {
 	a.Jobs.Go(func() {
 		res, err := a.Lib.ImportFiles(a.Ctx, target, copiedPaths)
 		a.Update(func() {
-			if a.Ctx.Err() != nil {
+			if a.Ctx.Err() != nil || a.SystemPhotos.Active {
 				return
 			}
 			a.applyImportResult(folderName, res, err)
@@ -138,7 +144,7 @@ func (a *Browser) ImportImageBytesToActiveFolder(data []byte, ext string) {
 	a.Jobs.Go(func() {
 		res, err := a.Lib.ImportImageBytes(a.Ctx, target, payload, baseName, ext)
 		a.Update(func() {
-			if a.Ctx.Err() != nil {
+			if a.Ctx.Err() != nil || a.SystemPhotos.Active {
 				return
 			}
 			a.applyImportResult(folderName, res, err)
@@ -224,7 +230,7 @@ func (a *Browser) CanUndo() bool {
 // DeleteSelected immediately moves the selected photos to Trash and pushes an
 // undo entry so Cmd+Z can restore them.
 func (a *Browser) DeleteSelected() {
-	if a.Task != "" || a.Picking || a.Lib == nil || a.Update == nil {
+	if a.SystemPhotos.Active || a.Task != "" || a.Picking || a.Lib == nil || a.Update == nil {
 		return
 	}
 	chosen := a.selectedIndicesOrdered()
@@ -238,7 +244,7 @@ func (a *Browser) DeleteSelected() {
 	a.Jobs.Go(func() {
 		res, err := a.Lib.Delete(a.Ctx, ids)
 		a.Update(func() {
-			if a.Ctx.Err() != nil {
+			if a.Ctx.Err() != nil || a.SystemPhotos.Active {
 				return
 			}
 			if err != nil {
@@ -382,7 +388,7 @@ func (a *Browser) DeleteFolder(folderDir string) {
 	a.Jobs.Go(func() {
 		res, err := a.Lib.DeleteFolder(a.Ctx, folderDir)
 		a.Update(func() {
-			if a.Ctx.Err() != nil {
+			if a.Ctx.Err() != nil || a.SystemPhotos.Active {
 				return
 			}
 			if err != nil {
@@ -436,7 +442,7 @@ func (a *Browser) Undo() {
 		a.Jobs.Go(func() {
 			res, err := a.Lib.RestorePhotos(a.Ctx, entry.Trashed)
 			a.Update(func() {
-				if a.Ctx.Err() != nil {
+				if a.Ctx.Err() != nil || a.SystemPhotos.Active {
 					return
 				}
 				if err != nil {
@@ -470,7 +476,7 @@ func (a *Browser) Undo() {
 		a.Jobs.Go(func() {
 			restored, err := a.Lib.RestoreFolder(a.Ctx, entry.Folder, entry.TrashedPath, entry.Photos)
 			a.Update(func() {
-				if a.Ctx.Err() != nil {
+				if a.Ctx.Err() != nil || a.SystemPhotos.Active {
 					return
 				}
 				if err != nil {
@@ -518,7 +524,7 @@ func (a *Browser) Undo() {
 				allMoved = append(allMoved, res.Moved...)
 			}
 			a.Update(func() {
-				if a.Ctx.Err() != nil {
+				if a.Ctx.Err() != nil || a.SystemPhotos.Active {
 					return
 				}
 				if len(allMoved) > 0 {
@@ -560,7 +566,7 @@ func (a *Browser) importFilesToFolder(target string, paths []string) {
 	a.Jobs.Go(func() {
 		res, err := a.Lib.ImportFiles(a.Ctx, target, copiedPaths)
 		a.Update(func() {
-			if a.Ctx.Err() != nil {
+			if a.Ctx.Err() != nil || a.SystemPhotos.Active {
 				return
 			}
 			a.applyImportResult(folderName, res, err)
@@ -575,7 +581,7 @@ func (a *Browser) importImageBytesToFolder(target string, data []byte, ext strin
 	a.Jobs.Go(func() {
 		res, err := a.Lib.ImportImageBytes(a.Ctx, target, payload, baseName, ext)
 		a.Update(func() {
-			if a.Ctx.Err() != nil {
+			if a.Ctx.Err() != nil || a.SystemPhotos.Active {
 				return
 			}
 			a.applyImportResult(folderName, res, err)
@@ -585,7 +591,7 @@ func (a *Browser) importImageBytesToFolder(target string, data []byte, ext strin
 
 // MoveSelectedToFolder moves all selected photos into targetDir inside the library.
 func (a *Browser) MoveSelectedToFolder(targetDir string) {
-	if targetDir == "" || a.Lib == nil || a.Update == nil || a.Task != "" || a.Picking {
+	if a.SystemPhotos.Active || targetDir == "" || a.Lib == nil || a.Update == nil || a.Task != "" || a.Picking {
 		return
 	}
 	chosen := a.selectedIndicesOrdered()
@@ -602,7 +608,7 @@ func (a *Browser) MoveSelectedToFolder(targetDir string) {
 	a.Jobs.Go(func() {
 		res, err := a.Lib.MoveFiles(a.Ctx, ids, targetDir)
 		a.Update(func() {
-			if a.Ctx.Err() != nil {
+			if a.Ctx.Err() != nil || a.SystemPhotos.Active {
 				return
 			}
 			if err != nil {
@@ -637,7 +643,7 @@ func (a *Browser) MoveSelectedToFolder(targetDir string) {
 
 // CopySelectedToFolder copies all selected photos into targetDir inside the library.
 func (a *Browser) CopySelectedToFolder(targetDir string) {
-	if targetDir == "" || a.Lib == nil || a.Update == nil || a.Task != "" || a.Picking {
+	if a.SystemPhotos.Active || targetDir == "" || a.Lib == nil || a.Update == nil || a.Task != "" || a.Picking {
 		return
 	}
 	chosen := a.selectedIndicesOrdered()
@@ -652,7 +658,7 @@ func (a *Browser) CopySelectedToFolder(targetDir string) {
 	a.Jobs.Go(func() {
 		res, err := a.Lib.CopyToFolder(a.Ctx, ids, targetDir)
 		a.Update(func() {
-			if a.Ctx.Err() != nil {
+			if a.Ctx.Err() != nil || a.SystemPhotos.Active {
 				return
 			}
 			if err != nil {

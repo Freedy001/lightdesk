@@ -1,10 +1,12 @@
 package toolbar
 
 import (
+	"slices"
 	"time"
 
 	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
+	"lightdesk/internal/server/platform"
 	"lightdesk/internal/ui/icons"
 	"lightdesk/internal/ui/state"
 	"lightdesk/internal/ui/theme"
@@ -27,18 +29,11 @@ func unifiedGlassBar(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palet
 			FormatSegments(a, c, t, p)
 			ui.Box(c).Size(1, 14).Shrink(0).Background(p.HairlineStrong)
 
-			// Borderless integrated content search
-			placeholder := "按画面描述搜索，如雪山日出、徒步剪影"
-			if !a.Search.HasModel() {
-				placeholder = "在左下角设置模型后按画面搜索…"
+			if a.SystemPhotos.Active {
+				ui.Box(c).Grow(1)
+			} else {
+				contentSearch(a, c, t, p)
 			}
-			ui.SearchField(c.Key("content"), &a.Search.Draft).Bind(&a.Search.Field).
-				Placeholder(placeholder).Label("描述照片").
-				Background(ui.Transparent).Border(0, ui.Transparent).
-				MinWidth(70).Grow(1).
-				OnChange(a.SearchDraftChanged).OnSubmit(a.SubmitContentSearch)
-
-			inlineSearchChip(a, c, t, p)
 
 			ui.Box(c).Size(1, 14).Shrink(0).Background(p.HairlineStrong)
 
@@ -62,20 +57,41 @@ func unifiedGlassBar(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palet
 		})
 }
 
+func contentSearch(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette) {
+	placeholder := "按画面描述搜索，如雪山日出、徒步剪影"
+	if !a.Search.HasModel() {
+		placeholder = "在左下角设置模型后按画面搜索…"
+	}
+	ui.SearchField(c.Key("content"), &a.Search.Draft).Bind(&a.Search.Field).
+		Placeholder(placeholder).Label("描述照片").
+		Background(ui.Transparent).Border(0, ui.Transparent).
+		MinWidth(70).Grow(1).
+		OnChange(a.SearchDraftChanged).OnSubmit(a.SubmitContentSearch)
+
+	inlineSearchChip(a, c, t, p)
+}
+
 func FormatSegments(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette) {
-	labels := [...]string{"全部", "RAW", "JPEG", "其他"}
+	type option struct {
+		kind  int
+		label string
+	}
+	options := []option{{state.AllPhotos, "全部"}, {state.RawPhotos, "RAW"}, {state.JPEGPhotos, "JPEG"}, {state.OtherPhotos, "其他"}}
+	if a.SystemPhotos.Active {
+		options = []option{{state.AllPhotos, "全部"}, {state.OtherPhotos, "照片"}}
+	}
+	if platform.SupportsNativeMedia {
+		options = append(options, option{state.Videos, "视频"})
+	}
+	selected := max(0, slices.IndexFunc(options, func(o option) bool { return o.kind == a.Kind }))
 	const width = 42
 	const inset = 2
-	parts := ui.SegmentedBase(c, &a.Kind, len(labels))
+	parts := ui.SegmentedBase(c, &selected, len(options))
 	parts.Track.Padding(inset).Radius(999).Background(p.SegmentTrackBg).
-		Label("图片格式").Shrink(0).OnChange(a.ApplyFilters).Children(func() {
-		lastKind := ui.Local(parts.Track, "last-kind", func() int { return a.Kind })
-		switchRun := ui.Local(parts.Track, "switch-run", func() int { return 0 })
-		if *lastKind != a.Kind {
-			*lastKind = a.Kind
-			*switchRun++
-		}
-
+		Label("媒体格式").Shrink(0).OnChange(func() {
+		a.Kind = options[selected].kind
+		a.ApplyFilters()
+	}).Children(func() {
 		highlight := ui.Box(c.Key("highlight")).Absolute().Top(inset).Bottom(inset).Width(width).
 			Radius(999).
 			Material(glass.Glass{Style: glass.Clear, Tint: p.SegmentPillTint}).
@@ -86,14 +102,15 @@ func FormatSegments(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palett
 			Transition(theme.SwitchMotion)
 
 		anyPressed := false
-		for i, label := range labels {
+		for i, option := range options {
+			label := option.label
 			segment := parts.Segment(i).Width(width).Padding(3.5, 0).Center().Label(label)
 			if segment.Pressed() {
 				anyPressed = true
 			}
 			textCol := t.TextMuted
 			weight := 500
-			if i == a.Kind {
+			if i == selected {
 				textCol = t.Text
 				if p.Dark {
 					textCol = p.GlassText
@@ -108,7 +125,13 @@ func FormatSegments(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palett
 			})
 		}
 
-		highlight.Left(float32(a.Kind*width + inset))
+		lastIdx := ui.Local(parts.Track, "last-idx", func() int { return selected })
+		switchRun := ui.Local(parts.Track, "switch-run", func() uint64 { return 0 })
+		if *lastIdx != selected {
+			*lastIdx = selected
+			*switchRun++
+		}
+		highlight.Left(float32(selected*width + inset))
 		if *switchRun > 0 {
 			sx := highlight.Keyframes("glide", []ui.Keyframe{
 				{Value: 1},

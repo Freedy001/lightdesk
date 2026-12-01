@@ -56,6 +56,8 @@ func (a *Browser) Scan(root string) {
 	if a.Task != "" || a.Picking {
 		return
 	}
+	a.leaveSystemPhotos()
+	a.ClosePreview()
 	a.suspendSearchForScan()
 	var pending struct {
 		sync.Mutex

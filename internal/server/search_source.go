@@ -45,7 +45,9 @@ func (l *Library) SearchSnapshot() (PhotoSource, []Photo) {
 	scope := l.photoSource
 	photos := make([]Photo, 0, len(l.photos))
 	for _, photo := range l.photos {
-		photos = append(photos, photo)
+		if !photo.IsVideo() {
+			photos = append(photos, photo)
+		}
 	}
 	l.mu.RUnlock()
 	slices.SortFunc(photos, ComparePhotos)
@@ -57,7 +59,7 @@ func (l *Library) openSearchPhoto(scope PhotoSource, photo Photo) (*os.File, err
 	current, found := l.photos[photo.ID]
 	sameSource := l.photoSource.ID == scope.ID && l.root == scope.Root
 	l.mu.RUnlock()
-	if !sameSource || !found || current.Path != photo.Path || current.Size != photo.Size || current.Modified != photo.Modified {
+	if !sameSource || !found || current.IsVideo() || current.Path != photo.Path || current.Size != photo.Size || current.Modified != photo.Modified {
 		return nil, os.ErrNotExist
 	}
 	return source(scope.Root, current)

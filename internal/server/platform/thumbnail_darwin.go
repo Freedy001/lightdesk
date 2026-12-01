@@ -28,12 +28,12 @@ type jpegImageIO struct {
 	addImage          func(destination, image, options uintptr)
 	finalize          func(destination uintptr) bool
 
-	allocatorNull                 uintptr
-	maxPixelSize, alwaysGenerate  uintptr
-	withTransform, shouldCache    uintptr
-	keyCallbacks, valueCallbacks  uintptr
-	trueValue, falseValue         uintptr
-	jpegType                      uintptr
+	allocatorNull                uintptr
+	maxPixelSize, alwaysGenerate uintptr
+	withTransform, shouldCache   uintptr
+	keyCallbacks, valueCallbacks uintptr
+	trueValue, falseValue        uintptr
+	jpegType                     uintptr
 }
 
 var loadJPEGImageIO = sync.OnceValue(func() *jpegImageIO {
@@ -177,6 +177,10 @@ func NativeJPEGThumbnail(data []byte, maxSide int) []byte {
 	}
 	defer io.release(image)
 
+	return io.encodeJPEG(image)
+}
+
+func (io *jpegImageIO) encodeJPEG(image uintptr) []byte {
 	output := io.createMutableData(0, 0)
 	if output == 0 {
 		return nil

@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"lightdesk/internal/server"
+	"lightdesk/internal/server/platform"
 	"lightdesk/internal/ui/copyqueue"
 	"lightdesk/internal/ui/theme"
 	"lightdesk/internal/ui/thumbnails"
@@ -27,6 +28,7 @@ const (
 	RawPhotos
 	JPEGPhotos
 	OtherPhotos
+	Videos
 )
 
 const (
@@ -72,6 +74,7 @@ type Marquee struct {
 	At                int
 	Moved             bool
 	StartedOnSelected bool
+	DoubleClick       bool
 	Transferring      bool
 	PressTime         time.Time
 	GatherAt          time.Time
@@ -82,15 +85,19 @@ type Marquee struct {
 // PreviewState holds the lightbox dialog state, zoom/pan viewport, LRU cache,
 // and image loading coordination.
 type PreviewState struct {
-	Open         bool
-	Photo        int
-	At           int
-	Dir          int
-	Image        *ui.Bitmap
-	Placeholder  *ui.Bitmap
-	Failed       bool
-	LoadedSide   int
-	HiResLoading bool
+	Open          bool
+	Photo         int
+	At            int
+	Dir           int
+	Image         *ui.Bitmap
+	Placeholder   *ui.Bitmap
+	Failed        bool
+	Error         string
+	CloudProgress float64
+	VideoReady    bool
+	VideoView     *platform.VideoView
+	LoadedSide    int
+	HiResLoading  bool
 
 	Zoom         float32
 	PanX, PanY   float32
@@ -138,6 +145,7 @@ type Browser struct {
 	Exiftool   bool
 	Status     string
 
+	SystemPhotos   SystemPhotosState
 	Search         PhotoSearch
 	SidebarTab     int
 	Folders        *FolderNavigation

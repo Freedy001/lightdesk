@@ -18,21 +18,28 @@ import (
 	"lightdesk/internal/server/platform"
 )
 
+const VideoKind = "视频"
+
 type Photo struct {
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	Path          string `json:"path"`
-	Date          string `json:"date"`
-	Taken         string `json:"taken"`
-	DateSource    string `json:"dateSource"`
-	Kind          string `json:"kind"`
-	Size          int64  `json:"size"`
-	Modified      int64  `json:"modified"`
-	Orientation   int    `json:"orientation"`
-	PreviewStart  int64  `json:"-"`
-	PreviewLength int64  `json:"-"`
+	ID            string  `json:"id"`
+	Name          string  `json:"name"`
+	Path          string  `json:"path"`
+	AssetID       string  `json:"assetID,omitempty"`
+	Duration      float64 `json:"duration,omitempty"`
+	Date          string  `json:"date"`
+	Taken         string  `json:"taken"`
+	DateSource    string  `json:"dateSource"`
+	Kind          string  `json:"kind"`
+	Size          int64   `json:"size"`
+	Modified      int64   `json:"modified"`
+	Orientation   int     `json:"orientation"`
+	PreviewStart  int64   `json:"-"`
+	PreviewLength int64   `json:"-"`
 	relativePath  string
 }
+
+func (p Photo) IsVideo() bool { return p.Kind == VideoKind }
+
 type Progress struct {
 	Phase       string `json:"phase"`
 	Done        int    `json:"done"`
@@ -93,6 +100,10 @@ func Exiftool() string {
 }
 func supported(name string) string {
 	switch strings.ToLower(filepath.Ext(name)) {
+	case ".mov", ".mp4":
+		if platform.SupportsNativeMedia {
+			return VideoKind
+		}
 	case ".arw", ".dng":
 		return "RAW"
 	case ".jpg", ".jpeg":
@@ -374,6 +385,9 @@ func (l *Library) OpenPreview(ctx context.Context, id string) (*os.File, error) 
 	if e := ctx.Err(); e != nil {
 		return nil, e
 	}
+	if p.IsVideo() {
+		return nil, errors.New("请使用视频播放器打开此文件")
+	}
 	if p.Kind != "RAW" && p.Kind != "HEIC" {
 		return source(root, p)
 	}
@@ -446,4 +460,18 @@ func (l *Library) OpenPreview(ctx context.Context, id string) (*os.File, error) 
 		return nil, e
 	}
 	return os.Open(output)
+}
+
+// VideoPath validates a video from the current scan before handing it to AVFoundation.
+func (l *Library) VideoPath(id string) (string, error) {
+	root, p, ok := l.previewPhoto(id)
+	if !ok || !p.IsVideo() {
+		return "", os.ErrNotExist
+	}
+	f, err := source(root, p)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	return f.Name(), nil
 }

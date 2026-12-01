@@ -10,7 +10,7 @@ import (
 )
 
 func (a *Browser) CanQueueCopy() bool {
-	return !a.Picking && !a.Stopping && (a.Task == "" || a.CopyQueue != nil)
+	return !a.SystemPhotos.Active && !a.Picking && !a.Stopping && (a.Task == "" || a.CopyQueue != nil)
 }
 
 func (a *Browser) CopySelected() {

@@ -47,9 +47,7 @@ func View(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, topInse
 	ready := min(len(a.Filtered), end)
 
 	// 在构建卡片前提交已完成的解码结果并派发视口与预取任务，让本帧立刻显示就绪缩略图。
-	if start < ready {
-		a.RequestGalleryThumbnails(start, ready, layout)
-	}
+	a.RequestGalleryThumbnails(start, ready, layout)
 
 	// 滚动区铺满主区域，滚动条的上下端给悬浮栏留出空间。
 	view := ui.Scroll(c.Key("gallery")).Absolute().Fill().
@@ -121,6 +119,7 @@ func pointer(a *state.Browser, layout state.Layout, ev ui.InputEvent) bool {
 			Mods:              ev.Mods,
 			At:                at,
 			StartedOnSelected: startedOnSelected,
+			DoubleClick:       ev.Clicks >= 2,
 			PressTime:         ev.Time,
 		}
 		return true
@@ -140,7 +139,7 @@ func pointer(a *state.Browser, layout state.Layout, ev ui.InputEvent) bool {
 			if a.Folders != nil {
 				a.Folders.DropTarget = ""
 			}
-		} else if d.Transferring || (d.StartedOnSelected && a.Task == "" && !a.Picking && ev.X < 0) {
+		} else if d.Transferring || (!a.SystemPhotos.Active && d.StartedOnSelected && a.Task == "" && !a.Picking && ev.X < 0) {
 			if !d.Transferring {
 				beginPhotoTransfer(a, d, layout, ev.Time)
 			}
@@ -171,7 +170,7 @@ func pointer(a *state.Browser, layout state.Layout, ev ui.InputEvent) bool {
 				at := layout.ItemAt(ev.X, ev.Y+g.Scroll.Y, len(a.Filtered))
 				if at >= 0 && at == d.At {
 					a.SelectPhoto(at, d.Mods)
-					if ev.Clicks == 2 {
+					if d.DoubleClick || ev.Clicks >= 2 {
 						a.Preview.Dir = 0
 						a.OpenPreview(a.Filtered[at], at)
 					}
@@ -189,7 +188,7 @@ func pointer(a *state.Browser, layout state.Layout, ev ui.InputEvent) bool {
 
 func updateDragHold(a *state.Browser, c *ui.Context, layout state.Layout) {
 	d := a.Gallery.Drag
-	if d == nil || !d.StartedOnSelected || d.Moved || d.Transferring || a.Task != "" || a.Picking {
+	if a.SystemPhotos.Active || d == nil || !d.StartedOnSelected || d.Moved || d.Transferring || a.Task != "" || a.Picking {
 		return
 	}
 	if d.PressTime.IsZero() {
@@ -375,6 +374,15 @@ func chooseByKey(a *state.Browser, pos int, mods ui.Modifiers, layout state.Layo
 
 func galleryContextMenu(a *state.Browser, c *ui.Context, el ui.Element) {
 	el.ContextMenu(func(m *ui.Menu) {
+		if a.SystemPhotos.Active {
+			if m.Item("全选").Shortcut(ui.Cmd, ui.KeyA).Disabled(a.GalleryCount() == 0).Chosen() {
+				a.SelectAll()
+			}
+			if m.Item("取消选择").Disabled(len(a.Selected) == 0).Chosen() {
+				a.ClearSelection()
+			}
+			return
+		}
 		pasteLabel := "粘贴"
 		if folder := a.ActiveFolder(); folder != "" {
 			pasteLabel = "粘贴到 " + filepath.Base(folder)

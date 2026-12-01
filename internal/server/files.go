@@ -487,7 +487,7 @@ func (l *Library) ImportImageBytes(ctx context.Context, targetDir string, data [
 		ext = "." + ext
 	}
 	kind := supported("image" + ext)
-	if kind == "" {
+	if kind == "" || kind == VideoKind {
 		return result, errors.New("不支持的图片格式")
 	}
 	if strings.TrimSpace(baseName) == "" {
@@ -618,6 +618,9 @@ func (l *Library) finalizeImported(ctx context.Context, scope string, added []Ph
 			indices[i] = i
 		}
 		_ = readMetadata(ctx, tool, added, indices, valid)
+	}
+	for i := range added {
+		readVideoMetadata(ctx, &added[i], valid)
 	}
 	l.mu.Lock()
 	for _, p := range added {

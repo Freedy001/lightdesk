@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 
+	_ "github.com/egoist/mygo/native" // Registers the host for ui.NativeView.
 	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
 	"lightdesk/internal/server"
@@ -44,7 +45,11 @@ func Dialog(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette) {
 		ui.Box(c).Fill().Children(func() {
 			// Layer 1: Full-window photo stage (fits cleanly between the bars at 1x,
 			// and glides underneath both Liquid Glass bars when zoomed in).
-			photoStage(a, c, t, p, photo, w, h)
+			if photo.IsVideo() {
+				videoStage(a, c, t, p)
+			} else {
+				photoStage(a, c, t, p, photo, w, h)
+			}
 
 			// Layer 2: macOS 26 Liquid Glass scroll edge effects for zoomed photo refraction.
 			ui.Box(c).Absolute().Top(0).Left(0).Right(0).Height(previewTopSafeInset + 4).PassThrough().
@@ -54,17 +59,23 @@ func Dialog(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette) {
 
 			// Layer 3: Floating Liquid Glass top bar & bottom control dock.
 			headerBar(a, c, t, p, photo)
-			footerBar(a, c, t, p)
+			footerBar(a, c, t, p, photo.IsVideo())
 		})
 
 		c.OnWindowShortcut(0, ui.KeyLeft, func() { a.StepPreview(-1) })
 		c.OnWindowShortcut(0, ui.KeyRight, func() { a.StepPreview(1) })
-		c.OnWindowShortcut(0, ui.KeyEqual, func() { a.StepPreviewZoom(1.25) })
-		c.OnWindowShortcut(0, ui.KeyMinus, func() { a.StepPreviewZoom(1 / 1.25) })
-		c.OnWindowShortcut(0, ui.Key0, a.ResetPreviewView)
-		c.OnWindowShortcut(0, ui.KeySpace, a.ClosePreview)
-		for _, mods := range []ui.Modifiers{ui.Super, ui.Ctrl} {
-			c.OnWindowShortcut(mods, ui.KeyC, func() { a.CopySelectionToClipboard(c) })
+		if photo.IsVideo() {
+			c.OnWindowShortcut(0, ui.KeySpace, a.ToggleVideoPlayback)
+		} else {
+			c.OnWindowShortcut(0, ui.KeyEqual, func() { a.StepPreviewZoom(1.25) })
+			c.OnWindowShortcut(0, ui.KeyMinus, func() { a.StepPreviewZoom(1 / 1.25) })
+			c.OnWindowShortcut(0, ui.Key0, a.ResetPreviewView)
+			c.OnWindowShortcut(0, ui.KeySpace, a.ClosePreview)
+		}
+		if !a.SystemPhotos.Active {
+			for _, mods := range []ui.Modifiers{ui.Super, ui.Ctrl} {
+				c.OnWindowShortcut(mods, ui.KeyC, func() { a.CopySelectionToClipboard(c) })
+			}
 		}
 	})
 	if dialog.Dismissed() {
@@ -88,12 +99,22 @@ func headerBar(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, ph
 					ContentTransition(ui.ContentTransition{Morph: true})
 				formatBadge(c, p, photo.Kind)
 			})
-			ui.Text(c, fmt.Sprintf("%s · %s", photo.Taken, format.Bytes(photo.Size))).
-				SingleLine().TruncateMiddle().FontSize(11.5).TextColor(t.TextMuted)
+			detail := photo.Taken
+			if photo.IsVideo() {
+				detail += " · " + format.Duration(photo.Duration)
+			}
+			if photo.AssetID == "" {
+				detail += " · " + format.Bytes(photo.Size)
+			}
+			ui.Text(c, detail).SingleLine().TruncateMiddle().FontSize(11.5).TextColor(t.TextMuted)
 		})
 
+		closeTip := "关闭预览 (Esc / 空格)"
+		if photo.IsVideo() {
+			closeTip = "关闭预览 (Esc)"
+		}
 		closeBtn := ui.ButtonBase(c).Padding(6, 12).Radius(999).AlignItems(ui.Center).Gap(5).
-			Cursor(ui.CursorPointer).Label("关闭预览").Tooltip("关闭预览 (Esc / 空格)").
+			Cursor(ui.CursorPointer).Label("关闭预览").Tooltip(closeTip).
 			OnClick(a.ClosePreview)
 		closeBg := p.PillBg
 		if closeBtn.Hovered() {
@@ -209,26 +230,71 @@ func photoStage(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, p
 
 	stage.Children(func() {
 		switch {
-		case bmp == nil && a.Preview.Failed:
-			ui.Box(c).Fill().Center().PassThrough().Children(func() {
-				ui.Text(c, "无法生成预览").FontSize(13).TextColor(t.TextMuted)
-			})
-		case bmp == nil:
-			ui.Box(c).Fill().Center().PassThrough().Children(func() {
-				ui.Spinner(c).Label("正在加载预览")
-			})
-		case a.Preview.Image == nil || a.Preview.HiResLoading:
-			ui.Row(c).Absolute().Top(previewTopSafeInset).Right(16).Padding(5, 10).Gap(6).Radius(999).
-				AlignItems(ui.Center).PassThrough().
-				Material(glass.Glass{Tint: p.GlassTint}).Children(func() {
-				ui.Spinner(c).Size(12, 12)
-				ui.Text(c, "加载高清…").FontSize(11).TextColor(t.TextMuted).SingleLine()
-			})
+		case a.Preview.Failed:
+			previewError(a, c, t, p, "无法生成预览")
+		case bmp == nil || a.Preview.Image == nil || a.Preview.HiResLoading:
+			label := "正在加载预览"
+			if bmp != nil {
+				label = "加载高清…"
+			}
+			previewLoading(a, c, t, p, label, bmp != nil)
 		}
 	})
 }
 
-func footerBar(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette) {
+func videoStage(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette) {
+	if a.Preview.VideoReady && a.Preview.VideoView != nil {
+		ui.NativeView(c.Key("video"), a.Preview.VideoView).Absolute().Top(previewTopSafeInset).
+			Bottom(previewBottomSafeInset).Left(16).Right(16).Label("视频播放器")
+		return
+	}
+	ui.Box(c.Key("video-placeholder")).Absolute().Fill().Children(func() {
+		if cover := a.Preview.Placeholder; cover != nil {
+			ui.Image(c, cover).Absolute().Top(previewTopSafeInset).Bottom(previewBottomSafeInset).
+				Left(16).Right(16).Fit(ui.Contain).Opacity(0.65).PassThrough()
+		}
+		if a.Preview.Failed {
+			previewError(a, c, t, p, "无法播放视频")
+		} else {
+			previewLoading(a, c, t, p, "正在准备视频…", false)
+		}
+	})
+}
+
+func previewError(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, title string) {
+	ui.Box(c).Fill().Center().Children(func() {
+		ui.Column(c).MaxWidth(460).Padding(15, 20).Radius(14).Center().Gap(8).
+			Material(glass.Glass{Tint: p.GlassTint}).Background(p.PreviewBg).Children(func() {
+			ui.Text(c, title).FontSize(15).FontWeight(600)
+			if a.Preview.Error != "" {
+				ui.Text(c, a.Preview.Error).FontSize(12).TextColor(t.TextMuted).TextAlign(ui.Center)
+			}
+			ui.Button(c, "重试").OnClick(a.RetryPreview)
+		})
+	})
+}
+
+func previewLoading(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, label string, corner bool) {
+	indicator := func() {
+		ui.Row(c).Padding(5, 10).Gap(8).Radius(999).AlignItems(ui.Center).PassThrough().
+			Material(glass.Glass{Tint: p.GlassTint}).Children(func() {
+			if progress := a.Preview.CloudProgress; progress >= 0 {
+				ui.Progress(c, progress).Width(75).Label("iCloud 加载进度")
+				label = fmt.Sprintf("iCloud · %d%%", int(math.Round(progress*100)))
+			} else {
+				ui.Spinner(c).Size(13, 13).Label(label)
+			}
+			ui.Text(c, label).FontSize(11.5).TextColor(t.TextMuted).SingleLine()
+		})
+	}
+	if corner {
+		ui.Box(c).Absolute().Top(previewTopSafeInset).Right(16).PassThrough().Children(indicator)
+	} else {
+		ui.Box(c).Fill().Center().PassThrough().Children(indicator)
+	}
+}
+
+func footerBar(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, video bool) {
 	ui.Row(c).Absolute().Bottom(12).Left(16).Right(16).
 		Padding(7, 14).Radius(18).Gap(12).
 		AlignItems(ui.Center).
@@ -259,45 +325,16 @@ func footerBar(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette) {
 			})
 		})
 
-		// Center: Zoom control capsule (dead-center under the photo)
-		zoom := max(state.PreviewMinZoom, a.Preview.Zoom)
-		zoomed := zoom > state.PreviewMinZoom+0.001
-		hasImage := a.PreviewBitmap() != nil
-		ui.Row(c).Shrink(0).Padding(2).Gap(2).Radius(999).AlignItems(ui.Center).
-			Background(p.PillBg).Children(func() {
-			capsuleIconBtn(c, t, p, icons.Minus, "缩小", "缩小 (-)", !hasImage || !zoomed, func() {
-				a.StepPreviewZoom(1 / 1.25)
-			})
-
-			pct := int(math.Round(float64(zoom * 100)))
-			resetBtn := ui.ButtonBase(c).Padding(4, 10).Radius(999).Center().
-				Cursor(ui.CursorPointer).Disabled(!hasImage || !zoomed).
-				Label("重置缩放").Tooltip("点击或双击图片还原 · 滚轮缩放 · 拖动平移").
-				OnClick(a.ResetPreviewView)
-			resetBg := ui.Transparent
-			resetCol := t.TextMuted
-			if zoomed {
-				resetCol = t.Text
-				if resetBtn.Hovered() {
-					resetBg = p.CardBg
-				}
-			}
-			resetBtn.Background(resetBg).Transition(theme.ColorEase).Children(func() {
-				ui.Text(c, fmt.Sprintf("%d%%", pct)).FontSize(12).FontWeight(600).TextColor(resetCol).SingleLine().
-					ContentTransition(ui.ContentTransition{Numeric: true})
-			})
-
-			capsuleIconBtn(c, t, p, icons.Plus, "放大", "放大 (+)", !hasImage || zoom >= state.PreviewMaxZoom-0.01, func() {
-				a.StepPreviewZoom(1.25)
-			})
-		})
+		if !video {
+			zoomControls(a, c, t, p)
+		}
 
 		// Right: Selection toggle CTA matching main toolbar style
 		ui.Row(c).Grow(1).MinWidth(0).Justify(ui.End).AlignItems(ui.Center).Children(func() {
 			selected := a.IsSelected(a.Preview.Photo)
-			selLabel := "选择这张照片"
+			selLabel := "选择当前项目"
 			if selected {
-				selLabel = "取消选择这张"
+				selLabel = "取消选择当前项目"
 			}
 			selBtn := ui.ButtonBase(c).Padding(7, 15).Radius(999).AlignItems(ui.Center).Gap(6).
 				Cursor(ui.CursorPointer).Label(selLabel).
@@ -320,6 +357,40 @@ func footerBar(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette) {
 						ui.Text(c, selLabel).FontSize(12.5).FontWeight(600).TextColor(t.Text).SingleLine()
 					})
 			}
+		})
+	})
+}
+
+func zoomControls(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette) {
+	zoom := max(state.PreviewMinZoom, a.Preview.Zoom)
+	zoomed := zoom > state.PreviewMinZoom+0.001
+	hasImage := a.PreviewBitmap() != nil
+	ui.Row(c).Shrink(0).Padding(2).Gap(2).Radius(999).AlignItems(ui.Center).
+		Background(p.PillBg).Children(func() {
+		capsuleIconBtn(c, t, p, icons.Minus, "缩小", "缩小 (-)", !hasImage || !zoomed, func() {
+			a.StepPreviewZoom(1 / 1.25)
+		})
+
+		pct := int(math.Round(float64(zoom * 100)))
+		resetBtn := ui.ButtonBase(c).Padding(4, 10).Radius(999).Center().
+			Cursor(ui.CursorPointer).Disabled(!hasImage || !zoomed).
+			Label("重置缩放").Tooltip("点击或双击图片还原 · 滚轮缩放 · 拖动平移").
+			OnClick(a.ResetPreviewView)
+		resetBg := ui.Transparent
+		resetCol := t.TextMuted
+		if zoomed {
+			resetCol = t.Text
+			if resetBtn.Hovered() {
+				resetBg = p.CardBg
+			}
+		}
+		resetBtn.Background(resetBg).Transition(theme.ColorEase).Children(func() {
+			ui.Text(c, fmt.Sprintf("%d%%", pct)).FontSize(12).FontWeight(600).TextColor(resetCol).SingleLine().
+				ContentTransition(ui.ContentTransition{Numeric: true})
+		})
+
+		capsuleIconBtn(c, t, p, icons.Plus, "放大", "放大 (+)", !hasImage || zoom >= state.PreviewMaxZoom-0.01, func() {
+			a.StepPreviewZoom(1.25)
 		})
 	})
 }

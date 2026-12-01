@@ -56,9 +56,12 @@ func View(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, vibrant
 		if a.Root != "" {
 			name, path = filepath.Base(a.Root), a.Root
 		}
+		if a.SystemPhotos.Active {
+			name, path = state.SystemPhotosName, "Apple「照片」"
+		}
 		ui.Column(c).FillWidth().Padding(0, 11, 11, 11).Gap(7).Children(func() {
 			pickBtn := ui.ButtonBase(c).FillWidth().Padding(6.5, 9).Radius(8).
-				AlignItems(ui.Center).Gap(6).Cursor(ui.CursorPointer).Label("选择相机或文件夹").
+				AlignItems(ui.Center).Gap(6).Cursor(ui.CursorPointer).Label("选择照片来源").
 				Disabled(a.Task != "" || a.Picking).Tooltip(path)
 			pickBg := p.SidebarCardBg
 			if pickBtn.Hovered() && a.Task == "" && !a.Picking {
@@ -77,6 +80,9 @@ func View(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, vibrant
 				if m.Item("选择新目录…").Chosen() {
 					a.PickFolder(true, nil)
 				}
+				if platform.SupportsNativeMedia && m.Item(state.SystemPhotosName).Checked(a.SystemPhotos.Active).Chosen() {
+					a.OpenSystemPhotos()
+				}
 				if len(a.History.Paths) > 0 {
 					m.Separator()
 				}
@@ -91,8 +97,12 @@ func View(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, vibrant
 				chipButton(c, p, icons.Camera, "连接 A7C", state.DefaultSource, false, a.Task != "" || a.Picking, func() {
 					a.Scan(state.DefaultSource)
 				}).Grow(1)
-				chipButton(c, p, icons.Refresh, "重新扫描", "重新扫描当前照片来源", a.Task == "扫描照片", a.Task != "" || a.Picking, func() {
-					a.Scan(a.Root)
+				chipButton(c, p, icons.Refresh, "重新扫描", "重新扫描当前照片来源", a.Task == "扫描照片" || a.SystemPhotos.Loading, a.Task != "" || a.Picking || a.SystemPhotos.Loading, func() {
+					if a.SystemPhotos.Active {
+						a.RetrySystemPhotos()
+					} else {
+						a.Scan(a.Root)
+					}
 				}).Grow(1)
 			})
 		})
@@ -101,6 +111,11 @@ func View(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, vibrant
 
 		// Library navigation
 		ui.Column(c).FillWidth().Padding(9, 10, 5, 10).Gap(7).Children(func() {
+			if a.SystemPhotos.Active {
+				systemAlbums(a, c, t, p)
+				dateButton(a, c, t, p, "", "所有日期", len(a.Photos))
+				return
+			}
 			dateButton(a, c, t, p, "", "全部照片", max(a.ScanTotal, len(a.Photos)))
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(4).Padding(0, 2).Children(func() {
 				Tabs(a, c, t)
@@ -444,6 +459,10 @@ func dateList(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette) {
 	ui.Scroll(c.Key("dates")).Grow(1).MinHeight(0).FillWidth().Gap(2).TrackScroll(&a.Gallery.Dates).Children(func() {
 		month := ""
 		for _, group := range a.Dates {
+			if len(group.Date) != len("2006-01-02") {
+				dateButton(a, c, t, p, group.Date, group.Date, group.Count)
+				continue
+			}
 			if m := group.Date[:7]; m != month {
 				month = m
 				ui.Text(c.Key(month), strings.Replace(month, "-", " 年 ", 1)+" 月").
@@ -490,7 +509,7 @@ func dateButton(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, d
 			a.SelectDate(date, row.ClickModifiers())
 		}
 	})
-	if date != "" {
+	if date != "" && !a.SystemPhotos.Active {
 		row.ContextMenu(func(m *ui.Menu) {
 			if a.SelectedDates[date] && len(a.SelectedDates) > 1 {
 				if m.Item(fmt.Sprintf("导出所选 %d 个日期", len(a.SelectedDates))).Disabled(!a.CanQueueCopy()).Chosen() {
@@ -532,5 +551,33 @@ func dateButton(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, d
 		ui.Text(c, label).Grow(1).FontSize(12.5).FontWeight(weight).TextColor(textCol).SingleLine()
 		ui.Text(c, fmt.Sprint(count)).FontSize(11).FontWeight(500).TextColor(countText).
 			ContentTransition(ui.ContentTransition{Numeric: true})
+	})
+}
+
+func systemAlbums(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette) {
+	btn := ui.ButtonBase(c).FillWidth().AlignItems(ui.Center).Gap(7).Padding(6, 9).Radius(8).
+		Label("浏览相簿和收藏").Cursor(ui.CursorPointer).Disabled(a.SystemPhotos.Error != "").
+		Background(p.SidebarCardBg).Border(1, p.Hairline)
+	btn.Children(func() {
+		ui.Icon(c, icons.Folder).FontSize(13).TextColor(t.TextMuted)
+		label := "相簿 · " + a.SystemAlbumTitle()
+		if a.SystemPhotos.Album == "" {
+			label = "相簿与收藏"
+		}
+		ui.Text(c, label).Grow(1).MinWidth(0).SingleLine().TruncateMiddle().FontSize(12).FontWeight(550)
+		ui.Icon(c, icons.ChevronUpDown).FontSize(12).TextColor(t.TextMuted)
+	})
+	btn.PopoverMenuButton(func(m *ui.Menu) {
+		if m.Item("图库全部项目").Checked(a.SystemPhotos.Album == "").Chosen() {
+			a.OpenSystemAlbum("")
+		}
+		for index, album := range a.SystemPhotos.Albums {
+			if album.Favorite || index == 0 || a.SystemPhotos.Albums[index-1].Favorite {
+				m.Separator()
+			}
+			if m.Item(album.Title).Checked(album.ID == a.SystemPhotos.Album).Chosen() {
+				a.OpenSystemAlbum(album.ID)
+			}
+		}
 	})
 }

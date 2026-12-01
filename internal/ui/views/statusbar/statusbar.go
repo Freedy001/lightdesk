@@ -47,10 +47,12 @@ func selectionLoupePill(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Pa
 			ui.Text(c, fmt.Sprintf("已选 %d 张", n)).
 				FontSize(12.5).FontWeight(600).TextColor(t.Text).SingleLine().Shrink(0).
 				ContentTransition(ui.ContentTransition{Numeric: true})
-			ui.Box(c).Size(1, 12).Shrink(0).Background(p.HairlineStrong)
-			ui.Text(c, format.Bytes(a.SelectedBytes)).
-				FontSize(12.5).FontWeight(500).TextColor(p.InkSecondary).SingleLine().Shrink(0).
-				ContentTransition(ui.ContentTransition{Numeric: true})
+			if !a.SystemPhotos.Active {
+				ui.Box(c).Size(1, 12).Shrink(0).Background(p.HairlineStrong)
+				ui.Text(c, format.Bytes(a.SelectedBytes)).
+					FontSize(12.5).FontWeight(500).TextColor(p.InkSecondary).SingleLine().Shrink(0).
+					ContentTransition(ui.ContentTransition{Numeric: true})
+			}
 		})
 }
 

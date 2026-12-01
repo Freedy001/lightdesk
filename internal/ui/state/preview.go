@@ -3,6 +3,7 @@ package state
 import (
 	"context"
 	"runtime"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"lightdesk/internal/server"
@@ -42,6 +43,9 @@ func ThumbnailTargetSide(cardWidth, displayScale float32) int {
 }
 
 func (a *Browser) thumbnailWorkers() int {
+	if a.SystemPhotos.Active {
+		return 4
+	}
 	cpus := runtime.NumCPU()
 	if a.Task == "扫描照片" {
 		return min(4, max(2, cpus/2))
@@ -52,6 +56,7 @@ func (a *Browser) thumbnailWorkers() int {
 // RequestThumbnails queues background thumbnail loads for the visible filtered photo indices.
 func (a *Browser) RequestThumbnails(visible []int) {
 	if a.Preview.Open || len(visible) == 0 {
+		a.SuspendSystemThumbnails()
 		return
 	}
 	photos := make([]server.Photo, len(visible))
@@ -65,12 +70,19 @@ func (a *Browser) RequestThumbnails(visible []int) {
 // followed by directional overscan prefetch rows at the current tile resolution.
 func (a *Browser) RequestGalleryThumbnails(start, ready int, layout Layout) {
 	if a.Preview.Open || start >= ready || len(a.Filtered) == 0 {
+		a.SuspendSystemThumbnails()
 		return
 	}
 	visibleCount := ready - start
 	visible := make([]server.Photo, visibleCount)
 	for i := range visibleCount {
 		visible[i] = a.Photos[a.Filtered[start+i]]
+	}
+
+	targetSide := ThumbnailTargetSide(layout.W, a.Gallery.DisplayScale)
+	if a.SystemPhotos.Active {
+		a.Thumbnails.RequestGrid(visible, nil, targetSide, a.thumbnailWorkers(), a.Lib, a.Update)
+		return
 	}
 
 	cols := max(1, layout.Cols)
@@ -106,8 +118,13 @@ func (a *Browser) RequestGalleryThumbnails(start, ready int, layout Layout) {
 		appendAbove()
 	}
 
-	targetSide := ThumbnailTargetSide(layout.W, a.Gallery.DisplayScale)
 	a.Thumbnails.RequestGrid(visible, prefetch, targetSide, a.thumbnailWorkers(), a.Lib, a.Update)
+}
+
+func (a *Browser) SuspendSystemThumbnails() {
+	if a.SystemPhotos.Active {
+		a.Thumbnails.RequestGrid(nil, nil, 0, a.thumbnailWorkers(), a.Lib, a.Update)
+	}
 }
 
 func (a *Browser) ensurePreviewRuntime() {
@@ -198,7 +215,14 @@ func (a *Browser) OpenPreview(i, pos int) {
 	a.Preview.Photo, a.Preview.At = i, pos
 	a.ResetPreviewView()
 
-	id := a.Photos[i].ID
+	photo := a.Photos[i]
+	id := photo.ID
+	a.SuspendSystemThumbnails()
+	a.Preview.Placeholder = a.Thumbnails.Bitmap(id)
+	if photo.IsVideo() {
+		a.openVideoPreview(ctx, photo)
+		return
+	}
 	if cached, ok := a.previewCacheGet(id); ok {
 		a.Preview.Image = cached.bitmap
 		a.Preview.LoadedSide = cached.maxSide
@@ -207,8 +231,6 @@ func (a *Browser) OpenPreview(i, pos int) {
 		return
 	}
 
-	// Show the already-decoded grid thumbnail immediately while full preview decodes.
-	a.Preview.Placeholder = a.Thumbnails.Bitmap(id)
 	if a.Lib == nil || a.Update == nil {
 		return
 	}
@@ -221,33 +243,73 @@ func (a *Browser) OpenPreview(i, pos int) {
 		case <-ctx.Done():
 			return
 		}
-		bitmap, err := thumbnails.ReadBitmap(ctx, a.Lib, id, targetSide)
+		bitmap, err := a.readPhotoBitmap(ctx, photo, targetSide)
 		a.Update(func() {
-			if err == nil && bitmap != nil {
-				a.previewCachePut(id, bitmap, targetSide)
+			if ctx.Err() != nil {
+				return
 			}
-			if ctx.Err() == nil {
-				a.Preview.Image, a.Preview.Failed = bitmap, err != nil
-				if err == nil && bitmap != nil {
-					a.Preview.LoadedSide = targetSide
-					a.Preview.Placeholder = nil
-					if a.Preview.Zoom > 1.5 {
-						a.ensureHiResPreview()
-					}
-					a.prefetchAdjacent(pos)
+			if err != nil {
+				a.failPreview(err)
+				return
+			}
+			if bitmap != nil {
+				a.previewCachePut(id, bitmap, targetSide)
+				a.Preview.Image = bitmap
+				a.Preview.LoadedSide = targetSide
+				a.Preview.Placeholder = nil
+				if a.Preview.Zoom > 1.5 {
+					a.ensureHiResPreview()
 				}
+				a.prefetchAdjacent(a.Preview.At)
 			}
 		})
 	}()
 }
 
+func (a *Browser) readPhotoBitmap(ctx context.Context, photo server.Photo, side int) (*ui.Bitmap, error) {
+	if photo.AssetID != "" {
+		return thumbnails.ReadSystemBitmap(ctx, photo.AssetID, side, a.reportCloudProgress(ctx))
+	}
+	return thumbnails.ReadBitmap(ctx, a.Lib, photo.ID, side)
+}
+
+func (a *Browser) reportCloudProgress(ctx context.Context) func(float64) {
+	var last time.Time
+	return func(progress float64) {
+		now := time.Now()
+		if progress < 1 && now.Sub(last) < 100*time.Millisecond {
+			return
+		}
+		last = now
+		a.Update(func() {
+			if ctx.Err() == nil {
+				a.Preview.CloudProgress = max(0, min(1, progress))
+			}
+		})
+	}
+}
+
+func (a *Browser) failPreview(err error) {
+	a.Preview.Failed, a.Preview.Error = true, err.Error()
+	if err == context.DeadlineExceeded {
+		a.Preview.Error = "加载超时，请检查网络后重试"
+	}
+}
+
+func (a *Browser) RetryPreview() {
+	if a.Preview.Open && a.Preview.Failed {
+		a.OpenPreview(a.Preview.Photo, a.Preview.At)
+	}
+}
+
 func (a *Browser) prefetchAdjacent(pos int) {
-	if a.Lib == nil || a.Update == nil || !a.Preview.Open {
+	if a.SystemPhotos.Active || a.Lib == nil || a.Update == nil || !a.Preview.Open {
 		return
 	}
 	if a.Preview.prefetchCancel != nil {
 		a.Preview.prefetchCancel()
 	}
+	clear(a.Preview.prefetching)
 	ctx, cancel := context.WithCancel(a.Ctx)
 	a.Preview.prefetchCancel = cancel
 
@@ -257,7 +319,11 @@ func (a *Browser) prefetchAdjacent(pos int) {
 		if next < 0 || next >= len(a.Filtered) {
 			continue
 		}
-		id := a.Photos[a.Filtered[next]].ID
+		photo := a.Photos[a.Filtered[next]]
+		if photo.IsVideo() {
+			continue
+		}
+		id := photo.ID
 		if _, ok := a.Preview.cache[id]; ok || a.Preview.prefetching[id] {
 			continue
 		}
@@ -272,18 +338,19 @@ func (a *Browser) prefetchAdjacent(pos int) {
 	go func() {
 		for _, id := range ids {
 			if ctx.Err() != nil {
-				a.Update(func() { delete(a.Preview.prefetching, id) })
-				continue
+				return
 			}
 			select {
 			case a.Preview.prefetchSlot <- struct{}{}:
 			case <-ctx.Done():
-				a.Update(func() { delete(a.Preview.prefetching, id) })
-				continue
+				return
 			}
 			bitmap, err := thumbnails.ReadBitmap(ctx, a.Lib, id, targetSide)
 			<-a.Preview.prefetchSlot
 			a.Update(func() {
+				if ctx.Err() != nil {
+					return
+				}
 				delete(a.Preview.prefetching, id)
 				if err == nil && bitmap != nil {
 					a.previewCachePut(id, bitmap, targetSide)
@@ -313,8 +380,7 @@ func (a *Browser) ensureHiResPreview() {
 	a.Preview.hiresCancel = cancel
 	a.Preview.HiResLoading = true
 
-	photoIdx := a.Preview.Photo
-	id := a.Photos[photoIdx].ID
+	photo := a.Photos[a.Preview.Photo]
 	go func() {
 		select {
 		case a.Preview.slot <- struct{}{}:
@@ -322,13 +388,13 @@ func (a *Browser) ensureHiResPreview() {
 		case <-ctx.Done():
 			return
 		}
-		bitmap, err := thumbnails.ReadBitmap(ctx, a.Lib, id, previewHiResMaxSide)
+		bitmap, err := a.readPhotoBitmap(ctx, photo, previewHiResMaxSide)
 		a.Update(func() {
 			if ctx.Err() != nil {
 				return
 			}
 			a.Preview.HiResLoading = false
-			if err == nil && bitmap != nil && a.Preview.Open && a.Preview.Photo == photoIdx {
+			if err == nil && bitmap != nil && a.Preview.Open && a.Photos[a.Preview.Photo].ID == photo.ID {
 				a.Preview.Image = bitmap
 				a.Preview.LoadedSide = previewHiResMaxSide
 			}
@@ -357,8 +423,13 @@ func (a *Browser) ClosePreview() {
 		a.Preview.prefetchCancel()
 		a.Preview.prefetchCancel = nil
 	}
+	if a.Preview.VideoView != nil {
+		a.Preview.VideoView.Stop()
+	}
+	clear(a.Preview.prefetching)
 	a.Preview.Open = false
-	a.Preview.Failed = false
+	a.Preview.Failed, a.Preview.Error = false, ""
+	a.Preview.CloudProgress, a.Preview.VideoReady = -1, false
 	a.Preview.Image = nil
 	a.Preview.Placeholder = nil
 	a.Preview.LoadedSide = 0

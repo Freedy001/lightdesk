@@ -1,0 +1,49 @@
+//go:build !darwin
+
+package platform
+
+import "context"
+
+const SupportsNativeMedia = false
+
+func VideoDuration(string) float64 { return 0 }
+
+func VideoCover(string, int) ([]byte, error) { return nil, errMediaUnavailable }
+
+func AuthorizeSystemPhotos(context.Context) error { return errMediaUnavailable }
+
+func SystemPhotosStatus() error { return errMediaUnavailable }
+
+func ObserveSystemPhotos(chan<- struct{}) (func(), error) { return nil, errMediaUnavailable }
+
+func ReadSystemPhotos(context.Context, string) (SystemPhotosSnapshot, error) {
+	return SystemPhotosSnapshot{}, errMediaUnavailable
+}
+
+func SystemPhotoImage(context.Context, string, int, func(float64)) ([]byte, error) {
+	return nil, errMediaUnavailable
+}
+
+func SystemPhotoVideo(context.Context, string, func(float64)) (*VideoItem, error) {
+	return nil, errMediaUnavailable
+}
+
+type VideoItem struct{}
+
+func (v *VideoItem) Close() {}
+
+type VideoView struct{}
+
+func NewVideoView() (*VideoView, error) { return nil, errMediaUnavailable }
+
+func (v *VideoView) NativeView() uintptr { return 0 }
+
+func (v *VideoView) Play(string, *VideoItem, uintptr, func()) error { return errMediaUnavailable }
+
+func (v *VideoView) Status() (bool, error) { return false, errMediaUnavailable }
+
+func (v *VideoView) Toggle() {}
+
+func (v *VideoView) Stop() {}
+
+func (v *VideoView) Close() {}

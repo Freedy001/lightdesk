@@ -36,7 +36,10 @@ func ComparePhotos(a, b Photo) int {
 	if order := cmp.Compare(b.Taken, a.Taken); order != 0 {
 		return order
 	}
-	return cmp.Compare(a.Path, b.Path)
+	if order := cmp.Compare(a.Path, b.Path); order != 0 {
+		return order
+	}
+	return cmp.Compare(a.AssetID, b.AssetID)
 }
 
 // ScanWithUpdates reports the discovered total and publishes previewable batches.
@@ -201,6 +204,7 @@ func (l *Library) ScanWithUpdates(ctx context.Context, root string, progress fun
 			}
 		}
 		for _, i := range indices {
+			readVideoMetadata(ctx, &result.Photos[i], valid)
 			ready = append(ready, result.Photos[i])
 		}
 		publish(ready)
@@ -236,6 +240,7 @@ func (p *Photo) applyMetadata(r metadataRow) {
 	p.Taken, p.DateSource = r.Taken, r.DateSource
 	p.Date = r.Taken[:10]
 	p.Orientation, p.PreviewStart, p.PreviewLength = r.Orientation, r.PreviewStart, r.PreviewLength
+	p.Duration = r.Duration
 }
 
 func readMetadata(ctx context.Context, tool string, photos []Photo, indices []int, valid map[string]bool) error {
@@ -286,4 +291,13 @@ func readMetadata(ctx context.Context, tool string, photos []Photo, indices []in
 		err = errors.New("部分照片缺少元数据结果")
 	}
 	return err
+}
+
+func readVideoMetadata(ctx context.Context, p *Photo, valid map[string]bool) {
+	if p.IsVideo() && ctx.Err() == nil {
+		p.Duration = platform.VideoDuration(p.Path)
+		if p.Duration > 0 {
+			valid[p.ID] = true
+		}
+	}
 }

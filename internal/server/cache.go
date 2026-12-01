@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS photo_metadata (
 	orientation INTEGER NOT NULL,
 	preview_start INTEGER NOT NULL,
 	preview_length INTEGER NOT NULL,
+	duration REAL NOT NULL DEFAULT 0,
 	last_seen INTEGER NOT NULL,
 	PRIMARY KEY (source, path)
 ) WITHOUT ROWID;
@@ -40,6 +41,7 @@ type metadataRow struct {
 	Taken, DateSource           string
 	Orientation                 int
 	PreviewStart, PreviewLength int64
+	Duration                    float64
 }
 
 func (l *Library) openCache(ctx context.Context) (*sql.DB, error) {
@@ -60,13 +62,36 @@ func (l *Library) openCache(ctx context.Context) (*sql.DB, error) {
 		db.Close()
 		return nil, err
 	}
+	if err = ensureMetadataDuration(ctx, db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return db, nil
+}
+
+func ensureMetadataDuration(ctx context.Context, db *sql.DB) error {
+	hasDuration := func() bool {
+		rows, err := db.QueryContext(ctx, "SELECT duration FROM photo_metadata LIMIT 0")
+		if err != nil {
+			return false
+		}
+		rows.Close()
+		return true
+	}
+	if hasDuration() {
+		return nil
+	}
+	_, err := db.ExecContext(ctx, "ALTER TABLE photo_metadata ADD COLUMN duration REAL NOT NULL DEFAULT 0")
+	if err != nil && hasDuration() {
+		return nil // Another scan or cache maintenance opened and migrated the database.
+	}
+	return err
 }
 
 //goland:noinspection all
 func loadMetadata(ctx context.Context, db *sql.DB, scope string, cutoff time.Time) (map[string]metadataRow, error) {
 	rows, err := db.QueryContext(ctx, `SELECT path, size, modified, taken, date_source, orientation,
-		preview_start, preview_length FROM photo_metadata WHERE source=? AND last_seen>?`, scope, cutoff.Unix())
+		preview_start, preview_length, duration FROM photo_metadata WHERE source=? AND last_seen>?`, scope, cutoff.Unix())
 	if err != nil {
 		return nil, err
 	}
@@ -76,7 +101,7 @@ func loadMetadata(ctx context.Context, db *sql.DB, scope string, cutoff time.Tim
 		var path string
 		var r metadataRow
 		if err := rows.Scan(&path, &r.Size, &r.Modified, &r.Taken, &r.DateSource,
-			&r.Orientation, &r.PreviewStart, &r.PreviewLength); err != nil {
+			&r.Orientation, &r.PreviewStart, &r.PreviewLength, &r.Duration); err != nil {
 			return nil, err
 		}
 		if _, err := time.Parse("2006-01-02 15:04:05", r.Taken); err != nil || len(r.Taken) != 19 {
@@ -101,8 +126,8 @@ func saveMetadata(ctx context.Context, db *sql.DB, scope string, photos []Photo,
 		}
 	}
 	write, err := tx.PrepareContext(ctx, `INSERT OR REPLACE INTO photo_metadata
-		(source,path,size,modified,taken,date_source,orientation,preview_start,preview_length,last_seen)
-		VALUES (?,?,?,?,?,?,?,?,?,?)`)
+		(source,path,size,modified,taken,date_source,orientation,preview_start,preview_length,duration,last_seen)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
 	if err != nil {
 		return err
 	}
@@ -112,7 +137,7 @@ func saveMetadata(ctx context.Context, db *sql.DB, scope string, photos []Photo,
 			continue
 		}
 		if _, err := write.ExecContext(ctx, scope, p.relativePath, p.Size, p.Modified, p.Taken, p.DateSource,
-			p.Orientation, p.PreviewStart, p.PreviewLength, now.Unix()); err != nil {
+			p.Orientation, p.PreviewStart, p.PreviewLength, p.Duration, now.Unix()); err != nil {
 			return err
 		}
 	}

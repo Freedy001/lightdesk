@@ -14,6 +14,9 @@ import (
 
 func stageTitle(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, compact bool) {
 	title := "照片资料库"
+	if a.SystemPhotos.Active {
+		title = a.SystemAlbumTitle()
+	}
 	folder := a.ActiveFolder()
 	if folder != "" {
 		title = filepath.Base(folder)
@@ -70,8 +73,10 @@ func rightUtilityCluster(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.P
 	}
 	ui.Row(c).AlignItems(ui.Center).Gap(gap).Shrink(0).Children(func() {
 		themeToggleButton(a, c, t, p, compact)
-		createFolderPill(a, c, t, p, compact)
-		copyActionButton(a, c, t, p, compact)
+		if !a.SystemPhotos.Active {
+			createFolderPill(a, c, t, p, compact)
+			copyActionButton(a, c, t, p, compact)
+		}
 	})
 }
 

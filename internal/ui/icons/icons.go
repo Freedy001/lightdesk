@@ -10,6 +10,8 @@ func stroke(shapes string) *ui.SVG {
 }
 
 var (
+	Play = stroke(`<path d="M7 4.5l9 5.5-9 5.5z" fill="currentColor" stroke="none"/>`)
+
 	Aperture = stroke(
 		`<circle cx="10" cy="10" r="7.2"/>` +
 			`<circle cx="10" cy="10" r="3"/>` +

@@ -12,6 +12,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"lightdesk/internal/server"
+	"lightdesk/internal/server/platform"
 )
 
 func TestRestoreAndSwitchRecentSources(t *testing.T) {
@@ -69,7 +70,7 @@ func TestRestoreAndSwitchRecentSources(t *testing.T) {
 	tt := ui.NewTester(rootView(reopened), 1100, 720)
 	openMenu := func() {
 		t.Helper()
-		button, ok := tt.AccessByRole(ui.RoleMenuButton, "选择相机或文件夹")
+		button, ok := tt.AccessByRole(ui.RoleMenuButton, "选择照片来源")
 		if !ok {
 			t.Fatal("missing photo source dropdown")
 		}
@@ -77,7 +78,12 @@ func TestRestoreAndSwitchRecentSources(t *testing.T) {
 		tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
 	}
 	openMenu()
-	if want := []string{"选择新目录…", "-", second, first}; !slices.Equal(tt.Menu(), want) {
+	want := []string{"选择新目录…"}
+	if platform.SupportsNativeMedia {
+		want = append(want, state.SystemPhotosName)
+	}
+	want = append(want, "-", second, first)
+	if !slices.Equal(tt.Menu(), want) {
 		t.Fatalf("source menu = %v, want %v", tt.Menu(), want)
 	}
 	if err := tt.ChooseMenuItem(first); err != nil {

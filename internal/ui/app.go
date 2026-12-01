@@ -39,7 +39,11 @@ func Run() error {
 			Content:        ui.View(rootView(app)),
 		})
 		app.Update = app.Window.Update
-		app.Window.OnClosed(cancel)
+		app.Window.OnClosed(func() {
+			app.ClosePreview()
+			app.CloseVideoView()
+			cancel()
+		})
 		app.StartPhotoSearch()
 		app.RestoreSource()
 		app.Jobs.Go(func() {
