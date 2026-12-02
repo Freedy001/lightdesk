@@ -144,7 +144,7 @@ func dragTransferBadge(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Pal
 				ui.Image(c, bmp).Fill().Fit(ui.Contain)
 			} else {
 				ui.Box(c).Fill().Center().Background(p.ShimmerBase).Children(func() {
-					ui.Icon(c, icons.Mountain).FontSize(22).TextColor(t.TextMuted)
+					icons.Logo(c, 26)
 				})
 			}
 		})

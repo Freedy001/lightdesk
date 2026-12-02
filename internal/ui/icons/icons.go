@@ -12,11 +12,6 @@ func stroke(shapes string) *ui.SVG {
 var (
 	Play = stroke(`<path d="M7 4.5l9 5.5-9 5.5z" fill="currentColor" stroke="none"/>`)
 
-	Aperture = stroke(
-		`<circle cx="10" cy="10" r="7.2"/>` +
-			`<circle cx="10" cy="10" r="3"/>` +
-			`<path d="M10 2.8v4.1M16.2 6.4l-3.6 2.1M16.2 13.6l-3.6-2.1M10 17.2v-4.1M3.8 13.6l3.6-2.1M3.8 6.4l3.6 2.1"/>`,
-	)
 	Camera = stroke(
 		`<path d="M3 6.8A2 2 0 0 1 5 4.8h1.8l1.2-1.8h4l1.2 1.8H15a2 2 0 0 1 2 2v7.4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>` +
 			`<circle cx="10" cy="10.4" r="3.1"/>`,

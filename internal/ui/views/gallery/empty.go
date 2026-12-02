@@ -18,33 +18,19 @@ func Empty(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, topIns
 			Border(1, p.CardBorder).
 			Shadow(0, 12, 36, 0, p.CardShadow)
 		card.Children(func() {
-			// Subtle luminous prism emblem echoing the app icon.
-			ui.Box(c).Size(56, 56).Radius(16).Center().
-				LinearGradient(ui.LinearGradient{Angle: 135, Oklab: true, Stops: theme.PrismStops}).
-				Shadow(0, 8, 22, 0, ui.RGBA(59, 130, 246, 0.28)).
-				Children(func() {
-					ui.Box(c).Size(48, 48).Radius(13).Center().Background(p.CardBg).Children(func() {
-						ic := icons.Mountain
-						if a.Task == "扫描照片" {
-							ic = icons.Sparkles
-						}
-						ui.Icon(c, ic).FontSize(24).TextColor(t.Accent)
-					})
-				})
+			if label := loadingLabel(a); label != "" {
+				icons.LoadingLogo(c, 56, label)
+				ui.Text(c, label).FontSize(18).FontWeight(600)
+				return
+			}
+			icons.Logo(c, 56)
 			switch {
-			case a.Task == "扫描照片":
-				ui.Text(c, "正在读取照片…").FontSize(17).FontWeight(600)
-				ui.Spinner(c).Size(18, 18)
 			case a.SystemPhotos.Active:
-				switch {
-				case a.SystemPhotos.Loading:
-					ui.Text(c, "正在读取系统照片图库…").FontSize(17).FontWeight(600)
-					ui.Spinner(c).Size(18, 18)
-				case a.SystemPhotos.Error != "":
+				if a.SystemPhotos.Error != "" {
 					ui.Text(c, "无法打开系统照片图库").FontSize(18).FontWeight(600)
 					ui.Text(c, a.SystemPhotos.Error).FontSize(12.5).TextColor(t.TextMuted).TextAlign(ui.Center)
 					ui.Button(c, "重试").OnClick(a.RetrySystemPhotos)
-				default:
+				} else {
 					ui.Text(c, "没有符合条件的照片或视频").FontSize(18).FontWeight(600)
 				}
 			case a.Root == "":
@@ -64,9 +50,6 @@ func Empty(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, topIns
 				ui.Text(c, "照片来源已断开").FontSize(18).FontWeight(600)
 			case a.Search.Submitted != "":
 				switch a.Search.Phase {
-				case state.SearchRecalling:
-					ui.Text(c, "正在查找照片…").FontSize(18).FontWeight(600)
-					ui.Spinner(c).Size(18, 18)
 				case state.SearchEmpty, state.SearchComplete:
 					ui.Text(c, "当前筛选下没有已建库照片").FontSize(18).FontWeight(600)
 				case state.SearchError:
@@ -89,4 +72,18 @@ func Empty(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, topIns
 			}
 		})
 	})
+}
+
+func loadingLabel(a *state.Browser) string {
+	switch {
+	case a.Task == "扫描照片":
+		return "正在读取照片…"
+	case a.SystemPhotos.Active && a.SystemPhotos.Loading:
+		return "正在读取系统照片图库…"
+	case !a.SystemPhotos.Active && a.Root != "" && !a.Search.Offline &&
+		a.Search.Submitted != "" && a.Search.Phase == state.SearchRecalling:
+		return "正在查找照片…"
+	default:
+		return ""
+	}
 }

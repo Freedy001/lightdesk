@@ -5,6 +5,7 @@
   "icon": "build/appicon.png",
   "out": "build/bin",
   "macos": {
+    "icon": "build/AppIcon.icon",
     "infoPlist": {
       "NSPhotoLibraryUsageDescription": "Lightdesk 需要读取系统照片图库，以浏览照片、相簿和收藏，并播放视频。"
     }

@@ -1,0 +1,36 @@
+{
+  "fill-specializations": [
+    {
+      "value": { "solid": "extended-srgb:1.00000,1.00000,1.00000,1.00000" }
+    },
+    {
+      "appearance": "dark",
+      "value": { "solid": "extended-srgb:0.06300,0.06300,0.07100,1.00000" }
+    }
+  ],
+  "groups": [
+    {
+      "layers": [
+        {
+          "name": "Aperture",
+          "image-name": "Aperture.svg",
+          "glass": false,
+          "position": { "scale": 1.25, "translation-in-points": [0, 0] },
+          "fill-specializations": [
+            {
+              "value": { "solid": "extended-srgb:0.10200,0.10200,0.11400,1.00000" }
+            },
+            {
+              "appearance": "dark",
+              "value": { "solid": "extended-srgb:1.00000,1.00000,1.00000,1.00000" }
+            }
+          ]
+        }
+      ],
+      "shadow": { "kind": "none", "opacity": 0 }
+    }
+  ],
+  "supported-platforms": {
+    "squares": ["macOS"]
+  }
+}

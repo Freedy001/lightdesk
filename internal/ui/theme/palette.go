@@ -32,8 +32,6 @@ type Palette struct {
 	PlateBg        ui.Color
 	PlateHover     ui.Color
 	PlateReady     ui.Color
-	BrandStart     ui.Color
-	BrandEnd       ui.Color
 
 	CardBg          ui.Color
 	CardHoverBg     ui.Color
@@ -65,16 +63,6 @@ type Palette struct {
 	ShimmerBase     ui.Color
 	ShimmerHi       ui.Color
 	ScrollEdgeBg    ui.Color
-}
-
-var PrismStops = []ui.GradientStop{
-	{Color: ui.Hex("#FF385C"), At: 0.00},
-	{Color: ui.Hex("#FF7A26"), At: 0.18},
-	{Color: ui.Hex("#FFCA18"), At: 0.36},
-	{Color: ui.Hex("#20C95A"), At: 0.54},
-	{Color: ui.Hex("#06B6D4"), At: 0.72},
-	{Color: ui.Hex("#3B82F6"), At: 0.86},
-	{Color: ui.Hex("#8B5CF6"), At: 1.00},
 }
 
 // Apply installs the app theme for mode and returns it with the matching Palette.
@@ -131,8 +119,6 @@ func Apply(c *ui.Context, mode Mode) (*ui.Theme, Palette) {
 			PlateBg:         ui.RGBA(255, 255, 255, 0.025),
 			PlateHover:      ui.RGBA(46, 139, 255, 0.07),
 			PlateReady:      ui.RGBA(255, 255, 255, 0.045),
-			BrandStart:      ui.Hex("#3A3A40"),
-			BrandEnd:        ui.Hex("#242428"),
 			CardBg:          ui.Hex("#1E1E21"),
 			CardHoverBg:     ui.Hex("#252529"),
 			CardBorder:      ui.RGBA(255, 255, 255, 0.075),
@@ -211,8 +197,6 @@ func Apply(c *ui.Context, mode Mode) (*ui.Theme, Palette) {
 			PlateBg:         ui.RGBA(24, 24, 27, 0.02),
 			PlateHover:      ui.RGBA(0, 102, 230, 0.04),
 			PlateReady:      ui.Hex("#FFFFFF"),
-			BrandStart:      ui.Hex("#27272A"),
-			BrandEnd:        ui.Hex("#18181B"),
 			CardBg:          ui.Hex("#FFFFFF"),
 			CardHoverBg:     ui.Hex("#FFFFFF"),
 			CardBorder:      ui.RGBA(24, 24, 27, 0.075),

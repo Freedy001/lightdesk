@@ -32,19 +32,7 @@ func View(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, vibrant
 	side.Children(func() {
 		// Brand header + draggable window title region
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(9).Padding(2, 14, 10, 14).DragWindow().Children(func() {
-			ui.Box(c).Size(24, 24).Radius(7).Center().Shrink(0).
-				LinearGradient(ui.LinearGradient{
-					Angle: 145,
-					Stops: []ui.GradientStop{
-						{Color: p.BrandStart, At: 0},
-						{Color: p.BrandEnd, At: 1},
-					},
-				}).
-				InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.22)).
-				Shadow(0, 2, 6, 0, ui.RGBA(0, 0, 0, 0.16)).
-				Children(func() {
-					ui.Icon(c, icons.Aperture).FontSize(13.5).TextColor(ui.Hex("#FFFFFF"))
-				})
+			icons.Logo(c, 24)
 			ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
 				ui.Text(c, state.AppName).FontSize(13).FontWeight(650).SingleLine()
 				ui.Text(c, "光桌照片库").FontSize(10.5).TextColor(t.TextMuted).SingleLine()
