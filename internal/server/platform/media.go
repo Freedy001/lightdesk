@@ -13,6 +13,8 @@ type SystemPhoto struct {
 	Modified time.Time
 	Video    bool
 	Duration float64
+	Width    int
+	Height   int
 }
 
 type SystemAlbum struct {

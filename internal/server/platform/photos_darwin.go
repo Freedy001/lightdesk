@@ -242,6 +242,8 @@ func ReadSystemPhotos(ctx context.Context, album string) (SystemPhotosSnapshot, 
 					Created:  photoDate(mediaSend(asset, "creationDate")),
 					Modified: photoDate(mediaSend(asset, "modificationDate")),
 					Video:    kind == photoMediaVideo,
+					Width:    int(objc.Send[int64](asset, mediaSEL("pixelWidth"))),
+					Height:   int(objc.Send[int64](asset, mediaSEL("pixelHeight"))),
 				}
 				if p.Video {
 					p.Duration = objc.Send[float64](asset, mediaSEL("duration"))

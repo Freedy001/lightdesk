@@ -10,7 +10,22 @@ func stroke(shapes string) *ui.SVG {
 }
 
 var (
-	Play = stroke(`<path d="M7 4.5l9 5.5-9 5.5z" fill="currentColor" stroke="none"/>`)
+	Play       = stroke(`<path d="M7 4.5l9 5.5-9 5.5z" fill="currentColor" stroke="none"/>`)
+	Pause      = stroke(`<path d="M7.2 5.2v9.6M12.8 5.2v9.6" stroke-width="2.1"/>`)
+	Fullscreen = stroke(
+		`<path d="M3.5 7.2V4.7a1.2 1.2 0 0 1 1.2-1.2h2.5"/>` +
+			`<path d="M12.8 3.5h2.5a1.2 1.2 0 0 1 1.2 1.2v2.5"/>` +
+			`<path d="M16.5 12.8v2.5a1.2 1.2 0 0 1-1.2 1.2h-2.5"/>` +
+			`<path d="M7.2 16.5H4.7a1.2 1.2 0 0 1-1.2-1.2v-2.5"/>`,
+	)
+	Volume = stroke(
+		`<path d="M3.8 8h2.8l3.8-3.2v10.4L6.6 12H3.8a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1Z"/>` +
+			`<path d="M13.5 7.4a3.6 3.6 0 0 1 0 5.2M15.8 5.4a6.4 6.4 0 0 1 0 9.2"/>`,
+	)
+	VolumeMute = stroke(
+		`<path d="M3.8 8h2.8l3.8-3.2v10.4L6.6 12H3.8a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1Z"/>` +
+			`<path d="M13.5 8l3.6 4M17.1 8l-3.6 4"/>`,
+	)
 
 	Camera = stroke(
 		`<path d="M3 6.8A2 2 0 0 1 5 4.8h1.8l1.2-1.8h4l1.2 1.8H15a2 2 0 0 1 2 2v7.4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>` +

@@ -34,15 +34,27 @@ func (v *VideoItem) Close() {}
 
 type VideoView struct{}
 
+func LoadVideoPlayback() error { return errMediaUnavailable }
+
 func NewVideoView() (*VideoView, error) { return nil, errMediaUnavailable }
 
 func (v *VideoView) NativeView() uintptr { return 0 }
 
-func (v *VideoView) Play(string, *VideoItem, uintptr, func()) error { return errMediaUnavailable }
+func (v *VideoView) Prepare(string, *VideoItem, uintptr, func(), func()) error {
+	return errMediaUnavailable
+}
 
 func (v *VideoView) Status() (bool, error) { return false, errMediaUnavailable }
 
+func (v *VideoView) Start() bool { return false }
+
 func (v *VideoView) Toggle() {}
+
+func (v *VideoView) PlaybackState() (bool, float64, float64, bool) { return false, 0, 0, false }
+
+func (v *VideoView) Seek(float64) {}
+
+func (v *VideoView) SetMuted(bool) {}
 
 func (v *VideoView) Stop() {}
 

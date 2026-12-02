@@ -31,6 +31,8 @@ type Photo struct {
 	DateSource    string  `json:"dateSource"`
 	Kind          string  `json:"kind"`
 	Size          int64   `json:"size"`
+	Width         int     `json:"width,omitempty"`
+	Height        int     `json:"height,omitempty"`
 	Modified      int64   `json:"modified"`
 	Orientation   int     `json:"orientation"`
 	PreviewStart  int64   `json:"-"`

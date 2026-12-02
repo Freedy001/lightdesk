@@ -94,10 +94,22 @@ type PreviewState struct {
 	Failed        bool
 	Error         string
 	CloudProgress float64
+	VideoPrepared bool
 	VideoReady    bool
 	VideoView     *platform.VideoView
+	VideoPlaying  bool
+	VideoTime     float64
+	VideoDuration float64
+	VideoMuted    bool
+	videoStart    func()
 	LoadedSide    int
 	HiResLoading  bool
+
+	Pure          bool
+	MetaOpen      bool
+	FilmstripOpen bool
+	ToastText     string
+	ToastUntil    time.Time
 
 	Zoom         float32
 	PanX, PanY   float32
@@ -106,6 +118,8 @@ type PreviewState struct {
 	StageH       float32
 	TopInset     float32
 	BottomInset  float32
+	SideInset    float32
+	InsetsSet    bool
 	DisplayScale float32
 
 	panStartX, panStartY float32
@@ -114,10 +128,13 @@ type PreviewState struct {
 	cancel         context.CancelFunc
 	hiresCancel    context.CancelFunc
 	prefetchCancel context.CancelFunc
+	detailsCancel  context.CancelFunc
 	slot           chan struct{}
 	prefetchSlot   chan struct{}
 	cache          map[string]previewCacheItem
 	prefetching    map[string]bool
+	details        map[string]server.PhotoDetails
+	detailsLoading map[string]bool
 	cacheClock     uint64
 }
 

@@ -219,7 +219,8 @@ func systemPhoto(asset platform.SystemPhoto) server.Photo {
 	}
 	return server.Photo{
 		ID: fmt.Sprintf("photos:%s:%d", asset.ID, edited), AssetID: asset.ID, Name: name,
-		Date: date, Taken: taken, DateSource: SystemPhotosName, Kind: kind, Duration: asset.Duration, Modified: edited,
+		Date: date, Taken: taken, DateSource: SystemPhotosName, Kind: kind, Duration: asset.Duration,
+		Width: asset.Width, Height: asset.Height, Modified: edited,
 	}
 }
 

@@ -55,7 +55,10 @@ func (a *Browser) thumbnailWorkers() int {
 
 // RequestThumbnails queues background thumbnail loads for the visible filtered photo indices.
 func (a *Browser) RequestThumbnails(visible []int) {
-	if a.Preview.Open || len(visible) == 0 {
+	if a.Preview.Open {
+		return
+	}
+	if len(visible) == 0 {
 		a.SuspendSystemThumbnails()
 		return
 	}
@@ -69,7 +72,11 @@ func (a *Browser) RequestThumbnails(visible []int) {
 // RequestGalleryThumbnails queues visible viewport photos at highest priority
 // followed by directional overscan prefetch rows at the current tile resolution.
 func (a *Browser) RequestGalleryThumbnails(start, ready int, layout Layout) {
-	if a.Preview.Open || start >= ready || len(a.Filtered) == 0 {
+	if a.Preview.Open {
+		// The filmstrip may be using the queue while the gallery is covered.
+		return
+	}
+	if start >= ready || len(a.Filtered) == 0 {
 		a.SuspendSystemThumbnails()
 		return
 	}
@@ -123,8 +130,12 @@ func (a *Browser) RequestGalleryThumbnails(start, ready int, layout Layout) {
 
 func (a *Browser) SuspendSystemThumbnails() {
 	if a.SystemPhotos.Active {
-		a.Thumbnails.RequestGrid(nil, nil, 0, a.thumbnailWorkers(), a.Lib, a.Update)
+		a.suspendThumbnailQueue()
 	}
+}
+
+func (a *Browser) suspendThumbnailQueue() {
+	a.Thumbnails.RequestGrid(nil, nil, 0, a.thumbnailWorkers(), a.Lib, a.Update)
 }
 
 func (a *Browser) ensurePreviewRuntime() {
@@ -139,6 +150,12 @@ func (a *Browser) ensurePreviewRuntime() {
 	}
 	if a.Preview.prefetching == nil {
 		a.Preview.prefetching = make(map[string]bool)
+	}
+	if a.Preview.details == nil {
+		a.Preview.details = make(map[string]server.PhotoDetails)
+	}
+	if a.Preview.detailsLoading == nil {
+		a.Preview.detailsLoading = make(map[string]bool)
 	}
 	if a.Preview.Zoom < PreviewMinZoom {
 		a.Preview.Zoom = PreviewMinZoom
@@ -202,13 +219,26 @@ func (a *Browser) ResetPreviewCache() {
 		a.Preview.prefetchCancel()
 		a.Preview.prefetchCancel = nil
 	}
+	if a.Preview.detailsCancel != nil {
+		a.Preview.detailsCancel()
+		a.Preview.detailsCancel = nil
+	}
 	a.Preview.cache = make(map[string]previewCacheItem)
 	a.Preview.prefetching = make(map[string]bool)
+	a.Preview.details = make(map[string]server.PhotoDetails)
+	a.Preview.detailsLoading = make(map[string]bool)
 }
 
 func (a *Browser) OpenPreview(i, pos int) {
 	a.ensurePreviewRuntime()
-	a.ClosePreview()
+	wasOpen := a.Preview.Open
+	a.resetPreviewMedia()
+	if !wasOpen {
+		a.Preview.Pure = false
+		a.Preview.MetaOpen = false
+		a.Preview.FilmstripOpen = false
+		a.ClearPreviewToast()
+	}
 	ctx, cancel := context.WithCancel(a.Ctx)
 	a.Preview.cancel = cancel
 	a.Preview.Open = true
@@ -217,9 +247,15 @@ func (a *Browser) OpenPreview(i, pos int) {
 
 	photo := a.Photos[i]
 	id := photo.ID
-	a.SuspendSystemThumbnails()
+	if photo.IsVideo() || a.SystemPhotos.Active {
+		a.suspendThumbnailQueue()
+	}
 	a.Preview.Placeholder = a.Thumbnails.Bitmap(id)
+	if a.Preview.MetaOpen {
+		a.EnsurePreviewDetails()
+	}
 	if photo.IsVideo() {
+		a.Preview.VideoDuration = photo.Duration
 		a.openVideoPreview(ctx, photo)
 		return
 	}
@@ -410,7 +446,20 @@ func (a *Browser) StepPreview(delta int) {
 	}
 }
 
-func (a *Browser) ClosePreview() {
+// JumpPreview moves the open preview directly to filtered position pos.
+func (a *Browser) JumpPreview(pos int) {
+	if pos < 0 || pos >= len(a.Filtered) || pos == a.Preview.At {
+		return
+	}
+	if pos < a.Preview.At {
+		a.Preview.Dir = -1
+	} else {
+		a.Preview.Dir = 1
+	}
+	a.OpenPreview(a.Filtered[pos], pos)
+}
+
+func (a *Browser) resetPreviewMedia() {
 	if a.Preview.cancel != nil {
 		a.Preview.cancel()
 		a.Preview.cancel = nil
@@ -423,18 +472,181 @@ func (a *Browser) ClosePreview() {
 		a.Preview.prefetchCancel()
 		a.Preview.prefetchCancel = nil
 	}
+	if a.Preview.detailsCancel != nil {
+		a.Preview.detailsCancel()
+		a.Preview.detailsCancel = nil
+	}
 	if a.Preview.VideoView != nil {
 		a.Preview.VideoView.Stop()
 	}
 	clear(a.Preview.prefetching)
-	a.Preview.Open = false
+	clear(a.Preview.detailsLoading)
 	a.Preview.Failed, a.Preview.Error = false, ""
 	a.Preview.CloudProgress, a.Preview.VideoReady = -1, false
+	a.Preview.VideoPrepared = false
+	a.Preview.VideoPlaying = false
+	a.Preview.videoStart = nil
+	a.Preview.VideoTime = 0
+	a.Preview.VideoDuration = 0
 	a.Preview.Image = nil
 	a.Preview.Placeholder = nil
 	a.Preview.LoadedSide = 0
 	a.Preview.HiResLoading = false
 	a.ResetPreviewView()
+}
+
+func (a *Browser) ClosePreview() {
+	a.resetPreviewMedia()
+	a.Preview.Open = false
+	a.Preview.Pure = false
+	a.Preview.MetaOpen = false
+	a.Preview.FilmstripOpen = false
+	a.ClearPreviewToast()
+}
+
+// ShowPreviewToast displays a transient pill feedback message inside the preview.
+func (a *Browser) ShowPreviewToast(msg string, now time.Time) {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	a.Preview.ToastText = msg
+	a.Preview.ToastUntil = now.Add(1600 * time.Millisecond)
+}
+
+// ClearPreviewToast hides any active preview feedback toast immediately.
+func (a *Browser) ClearPreviewToast() {
+	a.Preview.ToastText = ""
+	a.Preview.ToastUntil = time.Time{}
+}
+
+// SetPreviewMetaOpen opens or closes the top EXIF/file metadata popover.
+func (a *Browser) SetPreviewMetaOpen(open bool) {
+	a.Preview.MetaOpen = open
+	if open {
+		a.Preview.FilmstripOpen = false
+		a.ClearPreviewToast()
+		a.EnsurePreviewDetails()
+	}
+}
+
+// SetPreviewFilmstripOpen opens or closes the bottom mini-filmstrip drawer.
+func (a *Browser) SetPreviewFilmstripOpen(open bool) {
+	a.Preview.FilmstripOpen = open
+	if open {
+		a.Preview.MetaOpen = false
+		a.ClearPreviewToast()
+	}
+}
+
+// SetPreviewPure switches between normal minimal chrome and pure full-bleed immersion.
+func (a *Browser) SetPreviewPure(enabled bool, now time.Time) {
+	if a.Preview.Pure == enabled {
+		return
+	}
+	a.Preview.Pure = enabled
+	if enabled {
+		a.Preview.MetaOpen = false
+		a.Preview.FilmstripOpen = false
+		a.ShowPreviewToast("纯净全屏 · 移至边缘唤出控件", now)
+	} else {
+		a.ShowPreviewToast("已恢复底部浮岛", now)
+	}
+	if a.Preview.StageW > 0 && a.Preview.StageH > 0 {
+		a.ClampPreviewPan(a.Preview.StageW, a.Preview.StageH)
+	}
+}
+
+// TogglePreviewSelection toggles selection on the currently previewed photo and shows a toast.
+func (a *Browser) TogglePreviewSelection(now time.Time) {
+	if !a.Preview.Open || a.Preview.Photo < 0 || a.Preview.Photo >= len(a.Photos) {
+		return
+	}
+	next := !a.IsSelected(a.Preview.Photo)
+	a.SetSelected(a.Preview.Photo, next)
+	if next {
+		a.ShowPreviewToast("已选择 "+a.Photos[a.Preview.Photo].Name, now)
+	} else {
+		a.ShowPreviewToast("已取消选择", now)
+	}
+}
+
+// HandlePreviewEscape closes transient preview layers in order before dismissing preview.
+func (a *Browser) HandlePreviewEscape(now time.Time) {
+	switch {
+	case a.Preview.MetaOpen:
+		a.Preview.MetaOpen = false
+	case a.Preview.FilmstripOpen:
+		a.Preview.FilmstripOpen = false
+	case a.Preview.Pure:
+		a.SetPreviewPure(false, now)
+	default:
+		a.ClosePreview()
+	}
+}
+
+// PreviewDetails returns cached technical metadata for photo ID, if loaded.
+func (a *Browser) PreviewDetails(id string) (server.PhotoDetails, bool) {
+	d, ok := a.Preview.details[id]
+	return d, ok
+}
+
+// PreviewDetailsLoading reports whether metadata for photo ID is currently being read.
+func (a *Browser) PreviewDetailsLoading(id string) bool {
+	return a.Preview.detailsLoading[id]
+}
+
+// EnsurePreviewDetails lazily loads original dimensions and camera EXIF for the current photo.
+func (a *Browser) EnsurePreviewDetails() {
+	if !a.Preview.Open || a.Preview.Photo < 0 || a.Preview.Photo >= len(a.Photos) {
+		return
+	}
+	a.ensurePreviewRuntime()
+	photo := a.Photos[a.Preview.Photo]
+	if photo.AssetID != "" || a.Lib == nil || a.Update == nil {
+		return
+	}
+	if _, ok := a.Preview.details[photo.ID]; ok || a.Preview.detailsLoading[photo.ID] {
+		return
+	}
+	if a.Preview.detailsCancel != nil {
+		a.Preview.detailsCancel()
+	}
+	ctx, cancel := context.WithCancel(a.Ctx)
+	a.Preview.detailsCancel = cancel
+	a.Preview.detailsLoading[photo.ID] = true
+	id := photo.ID
+	go func() {
+		details, err := a.Lib.PhotoDetails(ctx, id)
+		a.Update(func() {
+			if ctx.Err() != nil {
+				return
+			}
+			delete(a.Preview.detailsLoading, id)
+			if err == nil {
+				a.Preview.details[id] = details
+			}
+		})
+	}()
+}
+
+// RequestFilmstripThumbnails loads thumbnails for the currently visible mini-filmstrip window.
+func (a *Browser) RequestFilmstripThumbnails(indices []int) {
+	if !a.Preview.Open || !a.Preview.FilmstripOpen || len(indices) == 0 || a.Update == nil {
+		return
+	}
+	if !a.SystemPhotos.Active && a.Lib == nil {
+		return
+	}
+	photos := make([]server.Photo, 0, len(indices))
+	for _, idx := range indices {
+		if idx >= 0 && idx < len(a.Photos) {
+			photos = append(photos, a.Photos[idx])
+		}
+	}
+	if len(photos) == 0 {
+		return
+	}
+	a.Thumbnails.RequestGrid(photos, nil, 192, min(4, a.thumbnailWorkers()), a.Lib, a.Update)
 }
 
 // PreviewBitmap returns the full preview bitmap if ready, or the cached grid
@@ -454,15 +666,21 @@ func (a *Browser) ResetPreviewView() {
 	a.Preview.Panning = false
 }
 
-func (a *Browser) previewSafeInsets() (top, bottom float32) {
+func (a *Browser) previewSafeInsets() (top, bottom, side float32) {
+	if a.Preview.Pure {
+		return 0, 0, 0
+	}
+	if a.Preview.InsetsSet {
+		return max(float32(0), a.Preview.TopInset), max(float32(0), a.Preview.BottomInset), max(float32(0), a.Preview.SideInset)
+	}
 	top, bottom = a.Preview.TopInset, a.Preview.BottomInset
-	if top <= 0 {
-		top = previewStageMargin
+	if top < 0 {
+		top = 0
 	}
 	if bottom <= 0 {
 		bottom = previewStageMargin
 	}
-	return top, bottom
+	return top, bottom, previewStageMargin
 }
 
 // PreviewImageRect computes the stage-local destination rectangle for bmp at
@@ -475,8 +693,8 @@ func (a *Browser) PreviewImageRect(stageW, stageH float32, bmp *ui.Bitmap) ui.Re
 	if bw <= 0 || bh <= 0 {
 		return ui.Rect{}
 	}
-	top, bottom := a.previewSafeInsets()
-	availW := max(float32(1), stageW-2*previewStageMargin)
+	top, bottom, side := a.previewSafeInsets()
+	availW := max(float32(1), stageW-2*side)
 	availH := max(float32(1), stageH-top-bottom)
 	fit := min(availW/float32(bw), availH/float32(bh))
 	zoom := max(PreviewMinZoom, a.Preview.Zoom)
@@ -504,7 +722,7 @@ func (a *Browser) ClampPreviewPan(stageW, stageH float32) {
 	if bmp == nil || stageW <= 0 || stageH <= 0 {
 		return
 	}
-	top, bottom := a.previewSafeInsets()
+	top, bottom, _ := a.previewSafeInsets()
 	availH := max(float32(1), stageH-top-bottom)
 	r := a.PreviewImageRect(stageW, stageH, bmp)
 	maxX := max(float32(0), (r.W-stageW)/2)
@@ -527,7 +745,7 @@ func (a *Browser) ZoomPreviewAt(factor, px, py, stageW, stageH float32) {
 		a.ResetPreviewView()
 		return
 	}
-	top, bottom := a.previewSafeInsets()
+	top, bottom, _ := a.previewSafeInsets()
 	availH := max(float32(1), stageH-top-bottom)
 	centerX := stageW / 2
 	centerY := top + availH/2
@@ -559,7 +777,7 @@ func (a *Browser) TogglePreviewZoom(px, py, stageW, stageH float32) {
 // StepPreviewZoom zooms in or out around the center of the safe photo area.
 func (a *Browser) StepPreviewZoom(factor float32) {
 	w, h := a.Preview.StageW, a.Preview.StageH
-	top, bottom := a.previewSafeInsets()
+	top, bottom, _ := a.previewSafeInsets()
 	centerY := top + max(float32(1), h-top-bottom)/2
 	a.ZoomPreviewAt(factor, w/2, centerY, w, h)
 }
