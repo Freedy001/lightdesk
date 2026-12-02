@@ -26,8 +26,7 @@ const (
 const (
 	AllPhotos = iota
 	RawPhotos
-	JPEGPhotos
-	OtherPhotos
+	NonRawPhotos
 	Videos
 )
 
@@ -42,8 +41,10 @@ type DateGroup struct {
 	Count int
 }
 
-// GalleryState stores scroll, viewport measurement, and active marquee drag state.
+// GalleryState stores the layout preference, viewport, and active marquee drag.
 type GalleryState struct {
+	CompactSquares   bool
+	layoutFile       string
 	Scroll, Dates    ui.ScrollState
 	Width, Height    float32
 	OriginX, OriginY float32

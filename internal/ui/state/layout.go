@@ -3,12 +3,11 @@ package state
 import "github.com/egoist/mygo/ui"
 
 const (
-	SidebarWidth       = 218
-	TopBarHeight       = 68
-	galleryTopWithWarn = 110
-	GalleryBottomInset = 56
-	GalleryGap         = 14
-	GallerySidePad     = 20
+	SidebarWidth                   = 218
+	TopBarHeight                   = 68
+	galleryTopWithWarn             = 110
+	GalleryBottomInset             = 56
+	GalleryMetadataVerticalPadding = 2
 )
 
 // Layout describes the computed virtualized photo grid geometry.
@@ -17,6 +16,8 @@ type Layout struct {
 	W, H    float32
 	Top     float32
 	Content float32
+	gap     float32
+	sidePad float32
 }
 
 func (a *Browser) GalleryTopInset() float32 {
@@ -27,33 +28,42 @@ func (a *Browser) GalleryTopInset() float32 {
 }
 
 func (a *Browser) GridLayout(width, topInset float32) Layout {
-	avail := max(width-GallerySidePad*2, 1)
-	cols := max(1, int((float64(avail)+GalleryGap)/(a.TileWidth+GalleryGap)))
-	w := (avail - GalleryGap*float32(cols-1)) / float32(cols)
-	h := float32(a.TileWidth*0.67 + 56)
-	rows := (a.GalleryCount() + cols - 1) / cols
-	content := float32(0)
-	if rows > 0 {
-		content = topInset + float32(rows)*(h+GalleryGap) - GalleryGap + GalleryBottomInset
+	gap, sidePad := float32(14), float32(20)
+	if a.Gallery.CompactSquares {
+		gap, sidePad = 3, 8
 	}
-	return Layout{Cols: cols, W: w, H: h, Top: topInset, Content: content}
+	avail := max(width-sidePad*2, 1)
+	cols := max(1, int((float64(avail)+float64(gap))/(a.TileWidth+float64(gap))))
+	w := (avail - gap*float32(cols-1)) / float32(cols)
+	h := float32(a.TileWidth*0.67 + 32 + 2*GalleryMetadataVerticalPadding)
+	if a.Gallery.CompactSquares {
+		h = w
+	}
+	layout := Layout{Cols: cols, W: w, H: h, Top: topInset, gap: gap, sidePad: sidePad}
+	rows := (a.GalleryCount() + cols - 1) / cols
+	if rows > 0 {
+		layout.Content = topInset + float32(rows-1)*layout.RowStride() + h + GalleryBottomInset
+	}
+	return layout
 }
+
+func (l Layout) RowStride() float32 { return l.H + l.gap }
 
 func (l Layout) Rect(i int) ui.Rect {
 	return ui.Rect{
-		X: GallerySidePad + float32(i%l.Cols)*(l.W+GalleryGap),
-		Y: l.Top + float32(i/l.Cols)*(l.H+GalleryGap),
+		X: l.sidePad + float32(i%l.Cols)*(l.W+l.gap),
+		Y: l.Top + float32(i/l.Cols)*l.RowStride(),
 		W: l.W,
 		H: l.H,
 	}
 }
 
 func (l Layout) ItemAt(x, y float32, count int) int {
-	rx, ry := x-GallerySidePad, y-l.Top
+	rx, ry := x-l.sidePad, y-l.Top
 	if rx < 0 || ry < 0 {
 		return -1
 	}
-	col, row := int(rx/(l.W+GalleryGap)), int(ry/(l.H+GalleryGap))
+	col, row := int(rx/(l.W+l.gap)), int(ry/l.RowStride())
 	i := row*l.Cols + col
 	if col < l.Cols && i < count && l.Rect(i).Contains(x, y) {
 		return i

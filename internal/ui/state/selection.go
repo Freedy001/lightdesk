@@ -42,6 +42,19 @@ func (a *Browser) ClearSelection() {
 	a.SelectedBytes = 0
 }
 
+// CancelGalleryDrag restores the selection before the drag began.
+func (a *Browser) CancelGalleryDrag() {
+	if drag := a.Gallery.Drag; drag != nil {
+		if drag.Moved {
+			a.RestoreSelection(drag.Base)
+		}
+		a.Gallery.Drag = nil
+		if a.Folders != nil {
+			a.Folders.DropTarget = ""
+		}
+	}
+}
+
 func (a *Browser) IsSelected(i int) bool { return a.Selected[i] != 0 }
 
 func (a *Browser) SetSelected(i int, on bool) {
@@ -121,7 +134,7 @@ func (a *Browser) SelectMarquee(layout Layout) {
 	} else {
 		a.ClearSelection()
 	}
-	stride := layout.H + GalleryGap
+	stride := layout.RowStride()
 	first := max(0, int((b.Y-layout.Top)/stride)) * layout.Cols
 	last := min(len(a.Filtered), max(0, int((b.Y+b.H-layout.Top)/stride)+1)*layout.Cols)
 	for pos := first; pos < last; pos++ {

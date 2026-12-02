@@ -37,7 +37,7 @@ func TestSystemPhotosRefreshPreservesSelectionByAssetID(t *testing.T) {
 	if !slices.Equal(a.Filtered, []int{0}) {
 		t.Fatalf("video filter: %v", a.Filtered)
 	}
-	a.Kind = OtherPhotos
+	a.Kind = NonRawPhotos
 	a.ApplyFilters()
 	if !slices.Equal(a.Filtered, []int{1}) {
 		t.Fatalf("photo filter: %v", a.Filtered)

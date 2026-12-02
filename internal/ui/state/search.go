@@ -1237,7 +1237,7 @@ func (a *Browser) setSearchResults(photos []server.Photo, preserve bool) {
 	}
 	if a.Gallery.Scroll.Y > 0 && len(old) > 0 {
 		grid := a.GridLayout(a.Gallery.Width, a.GalleryTopInset())
-		stride := grid.H + GalleryGap
+		stride := grid.RowStride()
 		first := min(int(a.Gallery.Scroll.Y/stride)*grid.Cols, len(old)-1)
 		if next := remap(first); next >= 0 {
 			a.Gallery.Scroll.Y = max(0, a.Gallery.Scroll.Y+float32(next/grid.Cols-first/grid.Cols)*stride)

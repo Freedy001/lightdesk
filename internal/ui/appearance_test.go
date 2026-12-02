@@ -9,11 +9,13 @@ import (
 	"lightdesk/internal/ui/views/sidebar"
 	"lightdesk/internal/ui/views/toolbar"
 	"math"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 	"lightdesk/internal/server"
+	"lightdesk/internal/server/platform"
 )
 
 func TestPortraitBackdropFollowsTheme(t *testing.T) {
@@ -127,7 +129,7 @@ func TestFilterIndicatorsSlide(t *testing.T) {
 		c.SetTheme(uiTheme)
 		ui.Column(c).Padding(12).Gap(12).AlignItems(ui.Start).Children(func() {
 			sidebar.Tabs(a, c, uiTheme)
-			toolbar.FormatSegments(a, c, uiTheme, pal)
+			toolbar.FormatSegments(a, c, uiTheme, pal, false)
 		})
 	}, 360, 160)
 
@@ -197,7 +199,7 @@ func TestFilterIndicatorsSlide(t *testing.T) {
 		t.Error("selected RAW label was covered by the highlight")
 	}
 	tt.Key(0, ui.KeyRight)
-	if a.Kind != state.JPEGPhotos {
+	if a.Kind != state.NonRawPhotos {
 		t.Fatal("format selector did not respond to the right arrow")
 	}
 
@@ -216,6 +218,9 @@ func TestDarkModeFormatHighlightContrastAndSlide(t *testing.T) {
 	a.SetLibrary(server.Result{Root: "/photos", Photos: []server.Photo{
 		{ID: "p1", Name: "IMG_0001.JPG", Date: "2026-10-25", Kind: "JPEG"},
 		{ID: "p2", Name: "IMG_0002.ARW", Date: "2026-10-25", Kind: "RAW"},
+		{ID: "p3", Name: "IMG_0003.PNG", Date: "2026-10-25", Kind: "PNG"},
+		{ID: "p4", Name: "IMG_0004.MOV", Date: "2026-10-25", Kind: server.VideoKind},
+		{ID: "p5", Name: "IMG_0005.HEIC", Date: "2026-10-25", Kind: "HEIC"},
 	}})
 	tt := ui.NewTester(rootView(a), 1200, 720)
 
@@ -227,15 +232,14 @@ func TestDarkModeFormatHighlightContrastAndSlide(t *testing.T) {
 	if !ok {
 		t.Fatal("missing RAW segment")
 	}
-	jpegSeg, ok := tt.AccessByRole(ui.RoleRadio, "JPEG")
+	photoSeg, ok := tt.AccessByRole(ui.RoleRadio, "照片")
 	if !ok {
-		t.Fatal("missing JPEG segment")
+		t.Fatal("missing 照片 segment")
 	}
-	otherSeg, ok := tt.AccessByRole(ui.RoleRadio, "其他")
-	if !ok {
-		t.Fatal("missing 其他 segment")
+	if _, ok := tt.AccessByRole(ui.RoleRadio, "其他"); ok {
+		t.Fatal("unexpected 其他 segment after merging photo formats")
 	}
-	allRect, rawRect, jpegRect, otherRect := allSeg.Bounds, rawSeg.Bounds, jpegSeg.Bounds, otherSeg.Bounds
+	allRect, rawRect, photoRect := allSeg.Bounds, rawSeg.Bounds, photoSeg.Bounds
 
 	// Sample the strip right below the top edge of a segment (inside the pill, above text glyphs)
 	// to verify the dark-mode glass highlight stands out clearly from inactive segments.
@@ -265,9 +269,9 @@ func TestDarkModeFormatHighlightContrastAndSlide(t *testing.T) {
 			activeLuma, inactiveLuma, activeLuma-inactiveLuma)
 	}
 
-	// Track the brightest horizontal centroid across the segment track strip while switching 全部 -> JPEG.
+	// Track the brightest horizontal centroid while switching 全部 -> 照片.
 	trackTop, trackBot := int(allRect.Y)+2, int(allRect.Y)+6
-	trackLeft, trackRight := int(allRect.X), int(otherRect.X+otherRect.W)
+	trackLeft, trackRight := int(allRect.X), int(photoRect.X+photoRect.W)
 	brightCenter := func() float64 {
 		img := tt.Image()
 		var wSum, xSum float64
@@ -289,7 +293,10 @@ func TestDarkModeFormatHighlightContrastAndSlide(t *testing.T) {
 	}
 
 	startX := brightCenter()
-	tt.ClickAt(jpegRect.X+jpegRect.W/2, jpegRect.Y+jpegRect.H/2)
+	tt.ClickAt(photoRect.X+photoRect.W/2, photoRect.Y+photoRect.H/2)
+	if got := slices.Sorted(slices.Values(a.Filtered)); !slices.Equal(got, []int{0, 2, 4}) {
+		t.Fatalf("photo filter results = %v, want JPEG, PNG and HEIC", got)
+	}
 	tt.Advance(55 * time.Millisecond)
 	midX := brightCenter()
 	tt.Advance(320 * time.Millisecond)
@@ -297,8 +304,8 @@ func TestDarkModeFormatHighlightContrastAndSlide(t *testing.T) {
 	if !(startX < midX && midX < endX) {
 		t.Fatalf("dark-mode format highlight did not glide smoothly: start=%.1f mid=%.1f end=%.1f", startX, midX, endX)
 	}
-	if gotActive, gotInactive := avgLuma(jpegRect), avgLuma(allRect); gotActive-gotInactive < 35 {
-		t.Fatalf("after switching to JPEG, dark-mode highlight contrast too low: jpeg=%.1f all=%.1f", gotActive, gotInactive)
+	if gotActive, gotInactive := avgLuma(photoRect), avgLuma(allRect); gotActive-gotInactive < 35 {
+		t.Fatalf("after switching to 照片, dark-mode highlight contrast too low: photo=%.1f all=%.1f", gotActive, gotInactive)
 	}
 }
 
@@ -319,6 +326,11 @@ func TestSearchBarWidthStableAcrossFormatSwitches(t *testing.T) {
 	}
 	a.SetLibrary(server.Result{Root: "/photos", Photos: photos})
 	tt := ui.NewTester(rootView(a), 1280, 720)
+	labels := []string{"RAW", "照片"}
+	if platform.SupportsNativeMedia {
+		labels = append(labels, "视频")
+	}
+	labels = append(labels, "全部")
 
 	for _, width := range []int{1280, 860} {
 		tt.SetSize(width, 640)
@@ -329,7 +341,7 @@ func TestSearchBarWidthStableAcrossFormatSwitches(t *testing.T) {
 		if !ok || base.W <= 0 {
 			t.Fatalf("%d DIP: search field missing: %+v", width, base)
 		}
-		for _, label := range []string{"RAW", "JPEG", "其他", "全部"} {
+		for _, label := range labels {
 			if err := tt.Click(label); err != nil {
 				t.Fatal(err)
 			}

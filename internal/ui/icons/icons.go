@@ -60,6 +60,10 @@ var (
 			`<path d="m4.5 13.8 3.6-4.2 2.9 3.1 2-2.2 2.5 3.3"/>` +
 			`<circle cx="13.2" cy="7.5" r="1.1"/>`,
 	)
+	GalleryLayout = stroke(
+		`<rect x="2.7" y="5.5" width="14.6" height="9" rx="1.7"/>` +
+			`<path d="M10 .5 12.4 4H7.6Zm0 19-2.4-3.5h4.8Z" fill="currentColor" stroke="none"/>`,
+	)
 	Close = stroke(
 		`<path d="M5.2 5.2 14.8 14.8M14.8 5.2 5.2 14.8"/>`,
 	)
@@ -85,10 +89,6 @@ var (
 	Alert = stroke(
 		`<path d="M10 3.2 17.2 15.8a1.2 1.2 0 0 1-1.05 1.8H3.85a1.2 1.2 0 0 1-1.05-1.8Z"/>` +
 			`<path d="M10 8.2v3.6M10 14.4h.01"/>`,
-	)
-	Mountain = stroke(
-		`<path d="M2.5 15.5 8.2 5.8l3.3 4.8 2.2-3 3.8 7.9Z"/>` +
-			`<path d="m6.4 8.9 1.8 1.2 1.8-1.4"/>`,
 	)
 	Minus = stroke(
 		`<path d="M4.8 10h10.4"/>`,

@@ -26,65 +26,64 @@ func unifiedGlassBar(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palet
 		InsetShadow(0, 1, 0, 0, p.CardInsetHi).
 		Shadow(0, 6, 22, 0, p.CardShadow).
 		Children(func() {
-			FormatSegments(a, c, t, p)
+			FormatSegments(a, c, t, p, compact)
 			ui.Box(c).Size(1, 14).Shrink(0).Background(p.HairlineStrong)
 
 			if a.SystemPhotos.Active {
 				ui.Box(c).Grow(1)
 			} else {
-				contentSearch(a, c, t, p)
+				contentSearch(a, c, t, p, compact)
 			}
 
 			ui.Box(c).Size(1, 14).Shrink(0).Background(p.HairlineStrong)
 
-			// Compact optical zoom slider
-			sliderW := float32(52)
-			if compact {
-				sliderW = 40
-			}
-			ui.Row(c).AlignItems(ui.Center).Gap(5).Padding(0, 4).Shrink(0).Tooltip("调整缩略图尺寸").Children(func() {
-				ui.Icon(c, icons.ImageSize).FontSize(13).TextColor(t.TextMuted)
-				ui.Slider(c, &a.TileWidth, 130, 280).Width(sliderW).Label("缩略图大小").
-					OnChange(func() {
-						if a.Gallery.Drag != nil {
-							if a.Gallery.Drag.Moved {
-								a.RestoreSelection(a.Gallery.Drag.Base)
-							}
-							a.Gallery.Drag = nil
-						}
-					})
+			winW, _ := c.Size()
+			sliderW := min(72, max(40, 40+(winW-860)/6))
+			ui.Row(c).AlignItems(ui.Center).Gap(4).Padding(0, 4).Shrink(0).Children(func() {
+				if !compact {
+					ui.Icon(c, icons.ImageSize).FontSize(13).TextColor(t.TextMuted)
+				}
+				ui.Slider(c, &a.TileWidth, 130, 280).Width(sliderW).MinWidth(sliderW).Label("缩略图大小").
+					Tooltip("调整缩略图尺寸").OnChange(a.CancelGalleryDrag)
 			})
 		})
 }
 
-func contentSearch(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette) {
+func contentSearch(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, compact bool) {
 	placeholder := "按画面描述搜索，如雪山日出、徒步剪影"
 	if !a.Search.HasModel() {
 		placeholder = "在左下角设置模型后按画面搜索…"
 	}
+	minWidth := float32(70)
+	if compact {
+		minWidth = 48
+	}
 	ui.SearchField(c.Key("content"), &a.Search.Draft).Bind(&a.Search.Field).
 		Placeholder(placeholder).Label("描述照片").
 		Background(ui.Transparent).Border(0, ui.Transparent).
-		MinWidth(70).Grow(1).
+		MinWidth(minWidth).Grow(1).
 		OnChange(a.SearchDraftChanged).OnSubmit(a.SubmitContentSearch)
 
 	inlineSearchChip(a, c, t, p)
 }
 
-func FormatSegments(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette) {
+func FormatSegments(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, compact bool) {
 	type option struct {
 		kind  int
 		label string
 	}
-	options := []option{{state.AllPhotos, "全部"}, {state.RawPhotos, "RAW"}, {state.JPEGPhotos, "JPEG"}, {state.OtherPhotos, "其他"}}
+	options := []option{{state.AllPhotos, "全部"}, {state.RawPhotos, "RAW"}, {state.NonRawPhotos, "照片"}}
 	if a.SystemPhotos.Active {
-		options = []option{{state.AllPhotos, "全部"}, {state.OtherPhotos, "照片"}}
+		options = []option{{state.AllPhotos, "全部"}, {state.NonRawPhotos, "照片"}}
 	}
 	if platform.SupportsNativeMedia {
 		options = append(options, option{state.Videos, "视频"})
 	}
 	selected := max(0, slices.IndexFunc(options, func(o option) bool { return o.kind == a.Kind }))
-	const width = 42
+	width := 42
+	if compact {
+		width = 33
+	}
 	const inset = 2
 	parts := ui.SegmentedBase(c, &selected, len(options))
 	parts.Track.Padding(inset).Radius(999).Background(p.SegmentTrackBg).
@@ -92,7 +91,7 @@ func FormatSegments(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palett
 		a.Kind = options[selected].kind
 		a.ApplyFilters()
 	}).Children(func() {
-		highlight := ui.Box(c.Key("highlight")).Absolute().Top(inset).Bottom(inset).Width(width).
+		highlight := ui.Box(c.Key("highlight")).Absolute().Top(inset).Bottom(inset).Width(float32(width)).
 			Radius(999).
 			Material(glass.Glass{Style: glass.Clear, Tint: p.SegmentPillTint}).
 			Border(1, p.SegmentPillBdr).
@@ -104,7 +103,7 @@ func FormatSegments(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palett
 		anyPressed := false
 		for i, option := range options {
 			label := option.label
-			segment := parts.Segment(i).Width(width).Padding(3.5, 0).Center().Label(label)
+			segment := parts.Segment(i).Width(float32(width)).Padding(3.5, 0).Center().Label(label)
 			if segment.Pressed() {
 				anyPressed = true
 			}

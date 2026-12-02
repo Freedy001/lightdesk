@@ -46,8 +46,7 @@ func (a *Browser) matches(p server.Photo) bool {
 		return false
 	}
 	return a.Kind == AllPhotos || a.Kind == RawPhotos && p.Kind == "RAW" ||
-		a.Kind == JPEGPhotos && p.Kind == "JPEG" ||
-		a.Kind == OtherPhotos && p.Kind != "RAW" && p.Kind != "JPEG" && !p.IsVideo() ||
+		a.Kind == NonRawPhotos && p.Kind != "RAW" && !p.IsVideo() ||
 		a.Kind == Videos && p.IsVideo()
 }
 
@@ -142,7 +141,7 @@ func (a *Browser) AppendScanPhotos(photos []server.Photo) {
 	}
 	if a.Gallery.Scroll.Y > 0 && len(old) > 0 {
 		grid := a.GridLayout(a.Gallery.Width, a.GalleryTopInset())
-		stride := grid.H + GalleryGap
+		stride := grid.RowStride()
 		first := max(0, int((a.Gallery.Scroll.Y-grid.Top)/stride)) * grid.Cols
 		if first < len(old) {
 			pos := slices.Index(out, old[first])

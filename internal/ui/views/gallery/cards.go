@@ -3,6 +3,7 @@ package gallery
 import (
 	"fmt"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -12,12 +13,14 @@ import (
 	"lightdesk/internal/ui/theme"
 )
 
-func absFloat32(v float32) float32 {
-	if v < 0 {
-		return -v
-	}
-	return v
-}
+const (
+	cardPadding         = 4
+	cardGap             = 4
+	cardRadius          = 12
+	thumbnailRadius     = 8
+	squareTileRadius    = 4
+	metadataSidePadding = 3
+)
 
 func folderMenuLabel(root, dir string) string {
 	if dir == root {
@@ -48,17 +51,25 @@ func shimmerGradient(base, hi ui.Color, phase float32) ui.LinearGradient {
 	}
 }
 
-func placeholderCard(c *ui.Context, p theme.Palette, bounds ui.Rect) {
+func placeholderCard(c *ui.Context, p theme.Palette, bounds ui.Rect, square bool) {
 	card := ui.Column(c).Absolute().Left(bounds.X).Top(bounds.Y).Size(bounds.W, bounds.H).
-		Padding(7).Gap(7).Radius(14).Background(p.CardBg).Border(1, p.CardBorder).
-		Shadow(0, 2, 10, 0, p.CardShadow).
 		AccessHidden(true)
 	phase := card.Loop("shimmer", 1350*time.Millisecond, ui.Linear)
 	grad := shimmerGradient(p.ShimmerBase, p.ShimmerHi, phase)
+	if square {
+		card.Radius(squareTileRadius).LinearGradient(grad).Center().Children(func() {
+			icons.Logo(c, 24).Opacity(0.55)
+		})
+		return
+	}
+	card.Padding(cardPadding).Gap(cardGap).Radius(cardRadius).Background(p.CardBg).Border(1, p.CardBorder).
+		Shadow(0, 2, 10, 0, p.CardShadow)
 	card.Children(func() {
-		ui.Box(c).FillWidth().Grow(1).Radius(9).LinearGradient(grad)
-		ui.Box(c).WidthPercent(56).Height(10).Radius(5).LinearGradient(grad)
-		ui.Box(c).WidthPercent(38).Height(8).Radius(4).Background(p.ShimmerBase)
+		ui.Box(c).FillWidth().Grow(1).Radius(thumbnailRadius).LinearGradient(grad).Center().Children(func() {
+			icons.Logo(c, 24).Opacity(0.55)
+		})
+		ui.Box(c).WidthPercent(74).Height(14).Margin(state.GalleryMetadataVerticalPadding, metadataSidePadding).
+			Radius(4).LinearGradient(grad)
 	})
 }
 
@@ -66,13 +77,32 @@ func photoCard(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, po
 	i := a.Filtered[pos]
 	photo := a.Photos[i]
 	selected := a.IsSelected(i)
+	square := a.Gallery.CompactSquares
+	taken := photo.Taken[:min(16, len(photo.Taken))]
+	if photo.DateSource == "文件修改时间" {
+		taken += " *"
+	}
+	size := ""
+	if photo.AssetID == "" {
+		size = format.Bytes(photo.Size)
+	}
+	shortMetadata := bounds.W < 164
 
 	card := ui.Column(c.Key(photo.ID)).Absolute().Left(bounds.X).Top(bounds.Y).
-		Size(bounds.W, bounds.H).Padding(7).Gap(6).Radius(14).Clip().
+		Size(bounds.W, bounds.H).Clip().
 		Cursor(ui.CursorPointer).
 		Role(ui.RoleListItem).Label(photo.Name).PositionInSet(pos+1, len(a.Filtered)).
 		AccessSelected(selected).
 		OnClick(func() { a.SelectPhoto(pos, 0) })
+	if square || shortMetadata {
+		var info []string
+		for _, field := range []string{taken, size, photo.Kind} {
+			if field != "" {
+				info = append(info, field)
+			}
+		}
+		card.Tooltip(strings.Join(info, " · "))
+	}
 	card.ContextMenu(func(m *ui.Menu) {
 		if !a.IsSelected(i) {
 			a.SelectPhoto(pos, 0)
@@ -140,27 +170,40 @@ func photoCard(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, po
 	})
 
 	hovered := card.Hovered() && a.Gallery.Drag == nil
-	bg, border := p.CardBg, p.CardBorder
-	borderW := float32(1)
-	if hovered {
-		bg, border = p.CardHoverBg, p.CardHoverBdr
-		card.Shadow(0, 10, 24, 0, p.CardHoverShd)
+	fit, thumbRadius := ui.Contain, float32(thumbnailRadius)
+	if square {
+		fit, thumbRadius = ui.Cover, 0
+		card.Radius(squareTileRadius)
+		if hovered || selected {
+			card.DrawOver(func(painter *ui.Painter, r ui.Rect) {
+				if hovered {
+					painter.Fill(r, p.SurfaceHover, squareTileRadius)
+				}
+				if selected {
+					painter.Stroke(r, t.Accent, squareTileRadius, 2)
+				}
+			})
+		}
 	} else {
-		card.Shadow(0, 2, 10, 0, p.CardShadow)
+		card.Padding(cardPadding).Gap(cardGap).Radius(cardRadius)
+		bg, border := p.CardBg, p.CardBorder
+		borderW := float32(1)
+		pose := ui.Pose{}
+		if hovered {
+			bg, border = p.CardHoverBg, p.CardHoverBdr
+			card.Shadow(0, 10, 24, 0, p.CardHoverShd)
+			pose = ui.Pose{Y: -3, Scale: 1.012}
+		} else {
+			card.Shadow(0, 2, 10, 0, p.CardShadow)
+		}
+		if selected {
+			border, borderW = t.Accent, 2
+		}
+		card.Background(bg).Border(borderW, border).
+			InsetShadow(0, 1, 0, 0, p.CardInsetHi).
+			Transition(theme.ColorEase).AnimatePose(pose, ui.Snappy)
 	}
-	if selected {
-		border, borderW = t.Accent, 2
-	}
-	card.Background(bg).Border(borderW, border).
-		InsetShadow(0, 1, 0, 0, p.CardInsetHi).
-		Transition(theme.ColorEase)
 
-	// Silky GPU-only spring lift on hover (suppressed while dragging state.Marquee)
-	pose := ui.Pose{}
-	if hovered {
-		pose = ui.Pose{Y: -3, Scale: 1.012}
-	}
-	card.AnimatePose(pose, ui.Snappy)
 	if selected && a.Gallery.Drag != nil && a.Gallery.Drag.Transferring {
 		card.Opacity(0.42)
 	}
@@ -168,7 +211,7 @@ func photoCard(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, po
 	card.Children(func() {
 		// Photo thumbnail frame
 		item, ready := a.Thumbnails.Lookup(photo.ID)
-		thumbBox := ui.Box(c).FillWidth().Grow(1).MinHeight(0).Center().Clip().Radius(9)
+		thumbBox := ui.Box(c).FillWidth().Grow(1).MinHeight(0).Center().Clip().Radius(thumbRadius)
 		fadeState := ui.Local(thumbBox, "thumb-fade", func() uint8 {
 			if ready {
 				return 0 // Already decoded in RAM when card enters viewport: render immediately.
@@ -186,7 +229,7 @@ func photoCard(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, po
 		}
 		thumbBox.Children(func() {
 			if item.Bitmap != nil {
-				img := ui.Image(c, item.Bitmap).Fill().Fit(ui.Contain)
+				img := ui.Image(c, item.Bitmap).Fill().Fit(fit)
 				switch *fadeState {
 				case 1:
 					*fadeState = 2
@@ -195,19 +238,17 @@ func photoCard(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, po
 				case 2:
 					img.AnimatePose(ui.Pose{}, ui.Smooth)
 				}
-			} else if ready && photo.AssetID != "" {
-				ui.Button(c, "重试缩略图").FontSize(11).OnClick(func() { a.Thumbnails.Retry(photo.ID) })
 			} else if ready {
-				ui.Text(c, "无可用预览").FontSize(11.5).TextColor(t.TextMuted)
+				ui.Column(c).Center().Gap(5).Children(func() {
+					icons.Logo(c, 24)
+					if photo.AssetID != "" {
+						ui.Button(c, "重试缩略图").FontSize(11).OnClick(func() { a.Thumbnails.Retry(photo.ID) })
+					} else {
+						ui.Text(c, "无可用预览").FontSize(11.5).TextColor(t.TextMuted)
+					}
+				})
 			} else {
-				// Subtle theme-matched loading emblem breathing over the light/dark shimmer wave
-				pulse := thumbBox.Loop("thumb-pulse", 1350*time.Millisecond, ui.EaseInOut)
-				alpha := float32(0.22 + 0.24*(1-absFloat32(1-2*pulse)))
-				emblemCol := ui.RGBA(100, 116, 139, alpha)
-				if p.Dark {
-					emblemCol = ui.RGBA(203, 213, 225, alpha*0.85)
-				}
-				ui.Icon(c, icons.Mountain).FontSize(22).TextColor(emblemCol)
+				icons.LoadingLogo(c, 26, "")
 			}
 			if photo.IsVideo() {
 				ui.Row(c).Absolute().Right(5).Bottom(5).Gap(4).AlignItems(ui.Center).
@@ -218,31 +259,34 @@ func photoCard(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, po
 			}
 		})
 
-		// Card metadata footer
-		ui.Column(c).FillWidth().Gap(2).Padding(0, 2).Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-				ui.Text(c, photo.Name).Grow(1).MinWidth(0).FontSize(12.5).FontWeight(600).SingleLine()
-				kindBg, kindFg := p.PillBg, p.PillText
-				switch photo.Kind {
-				case "RAW":
-					kindBg, kindFg = p.RawBg, p.RawText
-				case "JPEG":
-					kindBg, kindFg = p.JpegBg, p.JpegText
-				}
-				ui.Box(c).Padding(1.5, 5.5).Radius(5).Background(kindBg).Children(func() {
-					ui.Text(c, photo.Kind).FontSize(9.5).Bold().TextColor(kindFg)
-				})
-			})
-			taken := photo.Taken[:min(16, len(photo.Taken))]
-			if photo.DateSource == "文件修改时间" {
-				taken += " *"
+		if square {
+			return
+		}
+		fontSize, gap, badgePadding := float32(10.5), float32(6), float32(5)
+		if shortMetadata {
+			fontSize, gap, badgePadding = 9.5, 4, 3
+			if len(taken) >= 16 && taken[4] == '-' && taken[7] == '-' && taken[10] == ' ' {
+				taken = taken[5:]
 			}
-			ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-				ui.Text(c, taken).Grow(1).MinWidth(0).SingleLine().FontSize(10.5).TextColor(t.TextMuted)
-				if photo.AssetID == "" {
-					ui.Text(c, format.Bytes(photo.Size)).FontSize(10.5).TextColor(t.TextMuted)
-				}
-			})
+		}
+		kindBg, kindFg := p.PillBg, p.PillText
+		switch photo.Kind {
+		case "RAW":
+			kindBg, kindFg = p.RawBg, p.RawText
+		case "JPEG":
+			kindBg, kindFg = p.JpegBg, p.JpegText
+		}
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(gap).
+			Padding(state.GalleryMetadataVerticalPadding, metadataSidePadding).Children(func() {
+			ui.Text(c, taken).Grow(1).MinWidth(0).SingleLine().FontSize(fontSize).TextColor(t.TextMuted)
+			if size != "" {
+				ui.Text(c, size).Shrink(0).SingleLine().FontSize(fontSize).TextColor(t.TextMuted)
+			}
+			if photo.Kind != "" {
+				ui.Box(c).Padding(1, badgePadding).Radius(4).Background(kindBg).Shrink(0).Children(func() {
+					ui.Text(c, photo.Kind).FontSize(9.5).Bold().TextColor(kindFg).SingleLine()
+				})
+			}
 		})
 	})
 }

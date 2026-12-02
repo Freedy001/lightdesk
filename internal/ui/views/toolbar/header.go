@@ -49,6 +49,15 @@ func stageTitle(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, c
 		titleSize = 14.5
 		slotW = 114
 	}
+	if !a.SystemPhotos.Active {
+		winW, _ := c.Size()
+		// Give search and the toolbar buttons room before expanding the title.
+		reserve := float32(1110)
+		if compact {
+			reserve = 960
+		}
+		slotW = min(slotW, max(42, winW-reserve))
+	}
 	row := ui.Row(c.Key("stage-title")).Width(slotW).AlignItems(ui.Baseline).Gap(6).Shrink(0).Tooltip(tip)
 	prevCount := ui.Local(row, "prev-count", func() int { return countVal })
 	countDown := ui.Local(row, "count-down", func() bool { return false })
@@ -57,9 +66,11 @@ func stageTitle(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, c
 		*prevCount = countVal
 	}
 	row.Children(func() {
-		ui.Text(c, title).FontSize(titleSize).FontWeight(650).TextColor(t.Text).
-			SingleLine().Shrink(1).MinWidth(0).TruncateMiddle().
-			ContentTransition(ui.ContentTransition{Morph: true})
+		if slotW > 42 {
+			ui.Text(c, title).FontSize(titleSize).FontWeight(650).TextColor(t.Text).
+				SingleLine().Shrink(1).MinWidth(0).TruncateMiddle().
+				ContentTransition(ui.ContentTransition{Morph: true})
+		}
 		ui.Text(c, countStr).FontSize(12).FontWeight(500).TextColor(t.TextMuted).
 			SingleLine().Shrink(0).
 			ContentTransition(ui.ContentTransition{Numeric: true, Down: *countDown})
@@ -73,10 +84,29 @@ func rightUtilityCluster(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.P
 	}
 	ui.Row(c).AlignItems(ui.Center).Gap(gap).Shrink(0).Children(func() {
 		themeToggleButton(a, c, t, p, compact)
+		galleryLayoutToggle(a, c, t, p, compact)
 		if !a.SystemPhotos.Active {
 			createFolderPill(a, c, t, p, compact)
 			copyActionButton(a, c, t, p, compact)
 		}
+	})
+}
+
+func galleryLayoutToggle(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, compact bool) {
+	sz := float32(36)
+	if compact {
+		sz = 32
+	}
+	square := a.Gallery.CompactSquares
+	tip, tint, border, ink := "切换到紧凑正方形", p.GlassTint, p.GlassBorder, t.Text
+	if square {
+		tip, tint, border, ink = "切换到真实比例", p.CobaltSoft, p.CobaltRing, p.Cobalt
+	}
+	ui.ToggleBase(c.Key("gallery-layout"), &square).Size(sz, sz).Radius(999).Shrink(0).
+		Cursor(ui.CursorPointer).Label("紧凑正方形").Tooltip(tip).
+		Material(glass.Glass{Tint: tint, Interactive: true}).Border(1, border).
+		OnChange(func() { a.SetGalleryCompactSquares(square) }).Children(func() {
+		ui.Icon(c, icons.GalleryLayout).FontSize(17).TextColor(ink)
 	})
 }
 
@@ -115,13 +145,15 @@ func createFolderPill(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Pale
 		Material(glass.Glass{Tint: p.GlassTint}).
 		Border(1, p.GlassBorder).
 		Tooltip("复制时按拍摄日期创建子文件夹").Children(func() {
-		lblCol := p.InkSecondary
-		if a.ByDate {
-			lblCol = t.Text
-		}
-		lbl := ui.Text(c, "创建文件夹").FontSize(12).FontWeight(500).TextColor(lblCol).SingleLine()
-		if !switchDisabled {
-			lbl.Cursor(ui.CursorPointer).OnClick(func() { a.ByDate = !a.ByDate })
+		if !compact {
+			lblCol := p.InkSecondary
+			if a.ByDate {
+				lblCol = t.Text
+			}
+			lbl := ui.Text(c, "创建文件夹").FontSize(12).FontWeight(500).TextColor(lblCol).SingleLine()
+			if !switchDisabled {
+				lbl.Cursor(ui.CursorPointer).OnClick(func() { a.ByDate = !a.ByDate })
+			}
 		}
 		ui.Switch(c, &a.ByDate).Label("创建文件夹").Disabled(switchDisabled).IgnoreInput(switchDisabled)
 	})

@@ -11,7 +11,7 @@ import (
 // View renders the unified single-row floating Liquid Glass command bar and optional warnings.
 func View(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette) {
 	winW, _ := c.Size()
-	compact := winW > 0 && winW < 1040
+	compact := winW > 0 && winW < 1160
 	sidePad := float32(20)
 	if compact {
 		sidePad = 12

@@ -41,7 +41,7 @@ func View(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, topInse
 	count := a.GalleryCount()
 	// 把视口上下边换算成行号，再乘以列数得到索引区间 [start, end)。
 	// end 计入视口底边所在的整行，ready 则是已有照片数据的上界。
-	stride := layout.H + state.GalleryGap
+	stride := layout.RowStride()
 	start := min(count, max(0, int((y-topInset)/stride))*layout.Cols)
 	end := min(count, max(0, int((y+h-topInset)/stride)+1)*layout.Cols)
 	ready := min(len(a.Filtered), end)
@@ -85,14 +85,12 @@ func View(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, topInse
 	keys(a, view, layout, h)
 	view.Children(func() {
 		// 用完整内容高度保留滚动范围，只创建本帧视口涉及的卡片。
-		// 照片卡片从上到下是 [缩略图] → [文件名＋格式] → [拍摄时间＋大小]。
-		// 扫描占位从上到下是 [扫光色块] → [扫光长条] → [静态短条]。
 		ui.Box(c).FillWidth().Height(layout.Content).Shrink(0).Children(func() {
 			for pos := start; pos < ready; pos++ {
 				photoCard(a, c, t, p, pos, layout.Rect(pos))
 			}
 			for pos := max(start, ready); pos < end; pos++ {
-				placeholderCard(c.Key(pos), p, layout.Rect(pos))
+				placeholderCard(c.Key(pos), p, layout.Rect(pos), g.CompactSquares)
 			}
 		})
 	})
