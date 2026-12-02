@@ -48,11 +48,22 @@ type LocalModelSpec struct {
 }
 
 type LocalModelStatus struct {
-	Ready     bool
-	Filename  string
-	Projector string
-	SizeBytes int64
-	Missing   []string
+	Ready                 bool
+	Filename              string
+	Projector             string
+	SizeBytes             int64
+	Missing               []string
+	MissingRerankTemplate bool
+}
+
+// MissingProjector reports whether an otherwise ready local model has no paired mmproj vision projector.
+func (s LocalModelStatus) MissingProjector() bool {
+	return s.Ready && s.Projector == ""
+}
+
+// IncompatibleReranker reports whether a ready reranker GGUF lacks llama.cpp's tokenizer.chat_template.rerank metadata.
+func (s LocalModelStatus) IncompatibleReranker() bool {
+	return s.Ready && s.MissingRerankTemplate
 }
 
 // RemoteConfig describes an OpenAI / Ollama / llama-server compatible external service.

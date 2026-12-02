@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 )
 
 const llamaVersion = "v1.1.0"
@@ -137,17 +138,73 @@ func LoadLocalRuntime(ctx context.Context, runtimeRoot, modelsDir string, cfg Co
 	return rt, nil
 }
 
+type ggufMetadata struct {
+	valid               bool
+	architecture        string
+	embeddingDimensions int
+	hasRerankTemplate   bool
+}
+
+type cachedGGUFMetadata struct {
+	size    int64
+	modTime int64
+	meta    ggufMetadata
+}
+
+var (
+	ggufMetaMu    sync.Mutex
+	ggufMetaCache = make(map[string]cachedGGUFMetadata)
+)
+
 func localEmbeddingDimensions(file string) int {
+	if meta := inspectGGUFMetadata(file); meta.embeddingDimensions > 0 {
+		return meta.embeddingDimensions
+	}
+	return Dimensions
+}
+
+func ggufMissingRerankTemplate(file string) bool {
+	meta := inspectGGUFMetadata(file)
+	return meta.valid && !meta.hasRerankTemplate
+}
+
+func inspectGGUFMetadata(file string) ggufMetadata {
+	info, err := os.Stat(file)
+	if err != nil || !info.Mode().IsRegular() {
+		return ggufMetadata{}
+	}
+	ggufMetaMu.Lock()
+	if cached, ok := ggufMetaCache[file]; ok && cached.size == info.Size() && cached.modTime == info.ModTime().UnixNano() {
+		ggufMetaMu.Unlock()
+		return cached.meta
+	}
+	ggufMetaMu.Unlock()
+
+	meta := readGGUFMetadata(file)
+	ggufMetaMu.Lock()
+	if len(ggufMetaCache) > 64 {
+		clear(ggufMetaCache)
+	}
+	ggufMetaCache[file] = cachedGGUFMetadata{
+		size:    info.Size(),
+		modTime: info.ModTime().UnixNano(),
+		meta:    meta,
+	}
+	ggufMetaMu.Unlock()
+	return meta
+}
+
+func readGGUFMetadata(file string) ggufMetadata {
 	f, err := os.Open(file)
 	if err != nil {
-		return Dimensions
+		return ggufMetadata{}
 	}
 	defer f.Close()
 	// Metadata comes before tensor data. Limit work on files without usable metadata.
-	r := bufio.NewReader(io.LimitReader(f, 32<<20))
+	r := bufio.NewReader(io.LimitReader(f, 64<<20))
 	var header [24]byte
 	if _, err := io.ReadFull(r, header[:]); err != nil || string(header[:4]) != "GGUF" {
-		return Dimensions
+		return ggufMetadata{}
 	}
 	var order binary.ByteOrder = binary.LittleEndian
 	switch order.Uint32(header[4:8]) {
@@ -155,51 +212,68 @@ func localEmbeddingDimensions(file string) int {
 	default:
 		order = binary.BigEndian
 		if order.Uint32(header[4:8]) != 3 {
-			return Dimensions
+			return ggufMetadata{}
 		}
 	}
 
-	var architecture string
+	kvCount := order.Uint64(header[16:24])
+	if kvCount > 1<<16 {
+		return ggufMetadata{}
+	}
+	var meta ggufMetadata
 	lengths := make(map[string]uint32)
-	for range min(order.Uint64(header[16:24]), 1<<16) {
-		key, err := readGGUFMetadataString(r, order)
+	complete := true
+	for range kvCount {
+		key, err := readGGUFMetadataString(r, order, 1024)
 		if err != nil {
+			complete = false
 			break
 		}
 		var kind uint32
 		if binary.Read(r, order, &kind) != nil {
+			complete = false
 			break
 		}
-		if key == "general.architecture" && kind == 8 {
-			architecture, err = readGGUFMetadataString(r, order)
-		} else if kind == 4 && (strings.HasSuffix(key, ".embedding_length") || strings.HasSuffix(key, ".embedding_length_out")) {
+		switch {
+		case key == "general.architecture" && kind == 8:
+			meta.architecture, err = readGGUFMetadataString(r, order, 1024)
+		case key == "tokenizer.chat_template.rerank" && kind == 8:
+			var tmpl string
+			tmpl, err = readGGUFMetadataString(r, order, 1<<20)
+			if err == nil && strings.TrimSpace(tmpl) != "" {
+				meta.hasRerankTemplate = true
+			}
+		case kind == 4 && (strings.HasSuffix(key, ".embedding_length") || strings.HasSuffix(key, ".embedding_length_out")):
 			var length uint32
 			if err = binary.Read(r, order, &length); err == nil && length > 0 && length <= 1<<16 {
 				lengths[key] = length
 			}
-		} else {
+		default:
 			err = skipGGUFMetadataValue(r, order, kind)
 		}
 		if err != nil {
+			complete = false
 			break
 		}
-		if out := lengths[architecture+".embedding_length_out"]; architecture != "" && out > 0 {
-			return int(out)
+	}
+	meta.valid = complete
+	if meta.architecture != "" {
+		if out := lengths[meta.architecture+".embedding_length_out"]; out > 0 {
+			meta.embeddingDimensions = int(out)
+		} else if length := lengths[meta.architecture+".embedding_length"]; length > 0 {
+			meta.embeddingDimensions = int(length)
 		}
 	}
-	if length := lengths[architecture+".embedding_length"]; architecture != "" && length > 0 {
-		return int(length)
-	}
-	return Dimensions
+	return meta
 }
 
-func readGGUFMetadataString(r io.Reader, order binary.ByteOrder) (string, error) {
+func readGGUFMetadataString(r io.Reader, order binary.ByteOrder, maxLen uint64) (string, error) {
 	var length uint64
 	if err := binary.Read(r, order, &length); err != nil {
 		return "", err
 	}
-	if length > 1024 {
-		return "", errors.New("GGUF 元数据键或架构名过长")
+	if length > maxLen {
+		return "", errors.New("GGUF 元数据字符串过长")
 	}
 	value := make([]byte, int(length))
 	_, err := io.ReadFull(r, value)

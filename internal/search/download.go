@@ -96,9 +96,20 @@ func modelFilename(name string) bool {
 		filepath.Base(name) == name && !strings.ContainsAny(name, `\/:<>"|?*`)
 }
 
+func nameTokens(name string) []string {
+	stem := strings.ToLower(strings.TrimSuffix(path.Base(name), path.Ext(name)))
+	return strings.FieldsFunc(stem, func(r rune) bool {
+		return r == '-' || r == '_' || r == '.' || r == ' '
+	})
+}
+
 func projectorFilename(name string) bool {
-	name = strings.ToLower(name)
-	return strings.HasPrefix(name, "mmproj") && strings.HasSuffix(name, ".gguf")
+	lower := strings.ToLower(name)
+	if !strings.HasSuffix(lower, ".gguf") {
+		return false
+	}
+	stem := strings.TrimSuffix(lower, ".gguf")
+	return strings.HasPrefix(stem, "mmproj") || slices.Contains(nameTokens(name), "mmproj")
 }
 
 func statModelFile(dir, name string) (os.FileInfo, error) {
@@ -132,6 +143,15 @@ func InspectLocalModel(modelsDir string, spec LocalModelSpec) LocalModelStatus {
 		}
 	}
 	status.Ready = len(status.Missing) == 0
+	return status
+}
+
+// InspectLocalSlot checks managed files for slot and validates GGUF reranker template metadata when inspecting SlotRerank.
+func InspectLocalSlot(modelsDir, slot string, spec LocalModelSpec) LocalModelStatus {
+	status := InspectLocalModel(modelsDir, spec)
+	if slot == SlotRerank && status.Ready {
+		status.MissingRerankTemplate = ggufMissingRerankTemplate(filepath.Join(modelsDir, spec.Filename))
+	}
 	return status
 }
 
@@ -210,6 +230,9 @@ func ImportLocalModel(ctx context.Context, modelsDir, slot string, paths []strin
 		*target = file
 	}
 	if weights == "" {
+		if projector != "" {
+			return LocalModelSpec{}, errors.New("仅选择了 mmproj 视觉投影文件，请同时选择模型主权重 .gguf 文件")
+		}
 		return LocalModelSpec{}, errors.New("请选择模型主权重文件")
 	}
 	if projector == "" && len(paths) == 1 {
@@ -352,10 +375,15 @@ type downloadHTTPStatus int
 
 func (s downloadHTTPStatus) Error() string { return fmt.Sprintf("下载服务返回 HTTP %d", int(s)) }
 
+func isHFAuthError(mirror MirrorMode, err error) bool {
+	var status downloadHTTPStatus
+	return mirror == MirrorHuggingFace && errors.As(err, &status) &&
+		(status == http.StatusUnauthorized || status == http.StatusForbidden)
+}
+
 func modelDownloadError(mirror MirrorMode, err error) error {
 	var status downloadHTTPStatus
-	if mirror == MirrorHuggingFace && errors.As(err, &status) &&
-		(status == http.StatusUnauthorized || status == http.StatusForbidden) {
+	if isHFAuthError(mirror, err) && errors.As(err, &status) {
 		return fmt.Errorf("%w（HTTP %d）", ErrHFAccess, status)
 	}
 	return err
@@ -504,11 +532,27 @@ func resolveModelDownloads(ctx context.Context, client *http.Client, input strin
 			return nil, "", "", errors.New("仓库文件路径必须指向主权重 .gguf 或 .bin")
 		}
 		selected = []repoModelFile{{name: name}}
+		if catalog, err := fetchRepoModelFiles(ctx, client, listURL, mirror, token); err == nil {
+			if matched, ok := catalog.byName[name]; ok {
+				selected[0] = matched
+			}
+			if proj := selectProjector(name, catalog.projectors); proj != "" {
+				selected = append(selected, catalog.byName[proj])
+			}
+		} else if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || isHFAuthError(mirror, err) {
+			return nil, "", "", err
+		}
 	} else {
-		var err error
-		selected, err = listRepoModels(ctx, client, listURL, mirror, token)
+		catalog, err := fetchRepoModelFiles(ctx, client, listURL, mirror, token)
 		if err != nil {
 			return nil, "", "", err
+		}
+		if len(catalog.weights) == 0 {
+			return nil, "", "", errors.New("仓库中没有可下载的 .gguf 主权重")
+		}
+		selected = []repoModelFile{catalog.byName[catalog.weights[0]]}
+		if proj := selectProjector(catalog.weights[0], catalog.projectors); proj != "" {
+			selected = append(selected, catalog.byName[proj])
 		}
 	}
 	files := make([]modelDownload, 0, len(selected))
@@ -529,19 +573,25 @@ func validRepoPath(p string) bool {
 
 func escapeModelPath(p string) string { return (&url.URL{Path: p}).EscapedPath() }
 
-func listRepoModels(ctx context.Context, client *http.Client, listURL string, mirror MirrorMode, token string) ([]repoModelFile, error) {
+type repoModelCatalog struct {
+	byName     map[string]repoModelFile
+	weights    []string
+	projectors []string
+}
+
+func fetchRepoModelFiles(ctx context.Context, client *http.Client, listURL string, mirror MirrorMode, token string) (repoModelCatalog, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, listURL, nil)
 	if err != nil {
-		return nil, err
+		return repoModelCatalog{}, err
 	}
 	setBearerToken(req, token)
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("读取模型仓库失败：%w", err)
+		return repoModelCatalog{}, fmt.Errorf("读取模型仓库失败：%w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("读取模型仓库失败：%w", downloadHTTPStatus(resp.StatusCode))
+		return repoModelCatalog{}, fmt.Errorf("读取模型仓库失败：%w", downloadHTTPStatus(resp.StatusCode))
 	}
 
 	decoder := json.NewDecoder(io.LimitReader(resp.Body, 16<<20))
@@ -556,7 +606,7 @@ func listRepoModels(ctx context.Context, client *http.Client, listURL string, mi
 			}
 		}
 		if err := decoder.Decode(&listing); err != nil {
-			return nil, fmt.Errorf("解析 ModelScope 仓库失败：%w", err)
+			return repoModelCatalog{}, fmt.Errorf("解析 ModelScope 仓库失败：%w", err)
 		}
 		for _, file := range listing.Data.Files {
 			if file.Type == "tree" || file.Type == "directory" {
@@ -578,7 +628,7 @@ func listRepoModels(ctx context.Context, client *http.Client, listURL string, mi
 			}
 		}
 		if err := decoder.Decode(&listing); err != nil {
-			return nil, fmt.Errorf("解析模型仓库失败：%w", err)
+			return repoModelCatalog{}, fmt.Errorf("解析模型仓库失败：%w", err)
 		}
 		for _, file := range listing {
 			if file.Type != "file" && file.Type != "" {
@@ -598,7 +648,7 @@ func listRepoModels(ctx context.Context, client *http.Client, listURL string, mi
 	byName := make(map[string]repoModelFile, len(files))
 	var weights, projectors []string
 	for _, file := range files {
-		if !validRepoPath(file.name) || !modelFilename(path.Base(file.name)) || !strings.EqualFold(path.Ext(file.name), ".gguf") {
+		if !validRepoPath(file.name) || !modelFilename(path.Base(file.name)) {
 			continue
 		}
 		if _, err := hex.DecodeString(file.sha); err != nil || len(file.sha) != sha256.Size*2 {
@@ -606,39 +656,99 @@ func listRepoModels(ctx context.Context, client *http.Client, listURL string, mi
 		}
 		file.size = max(0, file.size)
 		byName[file.name] = file
+		if !strings.EqualFold(path.Ext(file.name), ".gguf") {
+			continue
+		}
 		if projectorFilename(path.Base(file.name)) {
 			projectors = append(projectors, file.name)
 		} else {
 			weights = append(weights, file.name)
 		}
 	}
-	if len(weights) == 0 {
-		return nil, errors.New("仓库中没有可下载的 .gguf 主权重")
-	}
 	slices.Sort(weights)
 	slices.Sort(projectors)
-	selected := []repoModelFile{byName[weights[0]]}
-	if name := selectProjector(weights[0], projectors); name != "" {
-		selected = append(selected, byName[name])
+	return repoModelCatalog{byName: byName, weights: weights, projectors: projectors}, nil
+}
+
+func projectorPrecisionRank(tokens []string) int {
+	for _, tok := range tokens {
+		switch tok {
+		case "f16", "fp16":
+			return 4
+		case "bf16":
+			return 3
+		case "q8":
+			return 2
+		case "f32", "fp32":
+			return 1
+		}
 	}
-	return selected, nil
+	return 0
+}
+
+func stripProjectorTokens(tokens []string) []string {
+	out := make([]string, 0, len(tokens))
+	for i := 0; i < len(tokens); i++ {
+		tok := tokens[i]
+		if tok == "mmproj" || strings.HasPrefix(tok, "mmproj") {
+			continue
+		}
+		switch tok {
+		case "f16", "fp16", "bf16", "f32", "fp32":
+			continue
+		case "q8":
+			if i+1 < len(tokens) && tokens[i+1] == "0" {
+				i++
+			}
+			continue
+		}
+		out = append(out, tok)
+	}
+	return out
+}
+
+func containsTokenSlice(haystack, needle []string) bool {
+	if len(needle) == 0 || len(needle) > len(haystack) {
+		return false
+	}
+	for i := 0; i <= len(haystack)-len(needle); i++ {
+		if slices.Equal(haystack[i:i+len(needle)], needle) {
+			return true
+		}
+	}
+	return false
 }
 
 func selectProjector(weights string, candidates []string) string {
-	stem := strings.ToLower(strings.TrimSuffix(path.Base(weights), path.Ext(weights)))
+	weightTokens := nameTokens(weights)
 	best := ""
 	bestScore := 0
 	for _, name := range candidates {
-		projection := strings.ToLower(strings.TrimSuffix(path.Base(name), path.Ext(name)))
-		projection = strings.TrimLeft(strings.TrimPrefix(projection, "mmproj"), "-_. ")
-		score := 1
+		projTokens := nameTokens(name)
+		identity := stripProjectorTokens(projTokens)
+		score := 100
 		if path.Dir(name) == path.Dir(weights) {
-			score += 2
+			score += 200
 		}
-		if projection != "" && (strings.HasPrefix(stem, projection) || strings.HasPrefix(projection, stem)) {
-			score += 4
+		switch {
+		case len(identity) == 0:
+			// Generic projector name such as mmproj.gguf or mmproj-f16.gguf.
+			score += 100
+		case containsTokenSlice(weightTokens, identity) || containsTokenSlice(identity, weightTokens):
+			score += 400 + len(identity)*10
+		default:
+			overlap, unmatched := 0, 0
+			for _, tok := range identity {
+				if slices.Contains(weightTokens, tok) {
+					overlap++
+				} else {
+					unmatched++
+				}
+			}
+			score += overlap*10 - unmatched*15
 		}
-		if score > bestScore {
+		score += projectorPrecisionRank(projTokens)
+		if best == "" || score > bestScore {
 			best, bestScore = name, score
 		}
 	}

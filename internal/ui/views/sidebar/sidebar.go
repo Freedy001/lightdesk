@@ -2,6 +2,7 @@ package sidebar
 
 import (
 	"fmt"
+	"math"
 	"path/filepath"
 	"strings"
 	"time"
@@ -14,9 +15,19 @@ import (
 	"lightdesk/internal/ui/theme"
 )
 
+type ringGlyph int
+
+const (
+	ringGlyphNone ringGlyph = iota
+	ringGlyphPause
+	ringGlyphAlert
+)
+
 type ringSpec struct {
 	frac          float64
 	indeterminate bool
+	pulse         bool
+	glyph         ringGlyph
 	color         ui.Color
 }
 
@@ -134,13 +145,31 @@ func View(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, vibrant
 
 func bottomSettingsBar(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette) {
 	s := &a.Search
-	anyRing := a.AnyIndexRingActive()
-	if !anyRing {
+	ui.Box(c).FillWidth().Height(1).Background(p.Hairline)
+	bar := ui.Row(c).FillWidth().Padding(8, 10).Gap(6).AlignItems(ui.Center)
+
+	const completionDuration = 3 * time.Second
+	lastDoneSeq := ui.Local(bar, "last-index-completion", func() uint64 { return 0 })
+	completedUntil := ui.Local(bar, "index-completed-until", func() time.Time { return time.Time{} })
+	modelPhase := a.ModelIndexPhase()
+	if modelPhase != state.ModelIndexComplete {
+		*completedUntil = time.Time{}
+	} else if s.IndexCompletedSeq != *lastDoneSeq {
+		*completedUntil = c.Now().Add(completionDuration)
+	}
+	*lastDoneSeq = s.IndexCompletedSeq
+	showCheck := modelPhase == state.ModelIndexComplete && c.Now().Before(*completedUntil)
+	if showCheck {
+		c.After(completedUntil.Sub(c.Now()))
+	} else if modelPhase == state.ModelIndexComplete {
+		modelPhase = state.ModelIndexNone
+	}
+	showIndicator := showCheck || a.IndexIndicatorVisible()
+	if !showIndicator {
 		s.IndexPopoverOpen = false
 	}
 
-	ui.Box(c).FillWidth().Height(1).Background(p.Hairline)
-	ui.Row(c).FillWidth().Padding(8, 10).Gap(6).AlignItems(ui.Center).Children(func() {
+	bar.Children(func() {
 		// Settings button
 		settingsBtn := ui.ButtonBase(c).Grow(1).MinWidth(0).Padding(7, 9).Radius(9).
 			AlignItems(ui.Center).Gap(8).Cursor(ui.CursorPointer).
@@ -173,11 +202,10 @@ func bottomSettingsBar(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Pal
 			ui.Box(c).Size(6.5, 6.5).Radius(999).Shrink(0).Background(dotCol)
 		})
 
-		// Concentric Ring Progress Indicator:
-		// Cobalt = Photo Scan, Emerald (Amber when paused) = Model Index, Violet = Model Download
-		if anyRing {
-			ringBtn := ui.ButtonBase(c).Size(38, 38).Radius(9).Center().Shrink(0).
-				Cursor(ui.CursorPointer).Label("查看索引详情").Tooltip("查看扫描、建库与模型下载进度").
+		if showIndicator {
+			reduceMotion := c.Preferences().ReduceMotion
+			ringBtn := ui.ButtonBase(c.Key("index-ring-btn")).Size(38, 38).Radius(9).Center().Shrink(0).
+				Cursor(ui.CursorPointer).Label("查看索引详情").Tooltip(indexIndicatorTooltip(a, modelPhase)).
 				OnClick(func() { s.IndexPopoverOpen = !s.IndexPopoverOpen })
 			ringBg := ui.Transparent
 			if s.IndexPopoverOpen || ringBtn.Pressed() {
@@ -186,44 +214,160 @@ func bottomSettingsBar(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Pal
 				ringBg = p.SurfaceHover
 			}
 
-			var rings []ringSpec
-			if a.ScanActive() {
-				rings = append(rings, ringSpec{
-					frac:          a.ScanFraction(),
-					indeterminate: a.Progress.Total <= 0,
-					color:         p.Cobalt,
+			rings := activeRingSpecs(a, t, p, modelPhase)
+			ringBtn.Background(ringBg).Transition(theme.ColorEase)
+
+			switch {
+			case len(rings) > 0:
+				ringBtn.Draw(func(painter *ui.Painter, r ui.Rect) {
+					drawConcentricRings(painter, r, p.RingTrack, rings, reduceMotion)
 				})
-			}
-			if s.ModelIndexActive() {
-				col := p.Emerald
-				if s.Paused {
-					col = p.Amber
+			case showCheck:
+				ringBtn.Draw(func(painter *ui.Painter, r ui.Rect) {
+					cx, cy := r.X+r.W/2, r.Y+r.H/2
+					const radius = float32(11.8)
+					painter.Fill(ui.Rect{X: cx - radius, Y: cy - radius, W: 2 * radius, H: 2 * radius}, p.Emerald.Alpha(0.12), radius)
+					circle := new(ui.Path).Circle(cx, cy, radius)
+					painter.StrokePath(circle, 2.4, p.Emerald)
+				})
+			case modelPhase == state.ModelIndexUnindexed:
+				targetRing := p.RingTrack
+				targetIcon := p.InkFaint
+				if ringBtn.Hovered() || s.IndexPopoverOpen {
+					targetRing = p.Cobalt.Alpha(0.55)
+					targetIcon = p.Cobalt
 				}
-				rings = append(rings, ringSpec{
-					frac:          s.ModelIndexFraction(),
-					indeterminate: s.Index.Total <= 0 && !s.Paused,
-					color:         col,
+				animRing := ringBtn.AnimateColor("unindexed-ring", targetRing, theme.TextColorEase)
+				animIcon := ringBtn.AnimateColor("unindexed-icon", targetIcon, theme.TextColorEase)
+				ringBtn.Draw(func(painter *ui.Painter, r ui.Rect) {
+					cx, cy := r.X+r.W/2, r.Y+r.H/2
+					const radius = float32(11.8)
+					circle := new(ui.Path).Circle(cx, cy, radius)
+					painter.StrokePath(circle, 1.5, animRing)
+				}).Children(func() {
+					ui.Icon(c, icons.Sparkles).FontSize(12).TextColor(animIcon)
 				})
 			}
-			if s.DownloadingAny() {
-				rings = append(rings, ringSpec{
-					frac:          s.DownloadRingFraction(),
-					indeterminate: s.DownloadRingIndeterminate(),
-					color:         p.Violet,
+			if showCheck {
+				ringBtn.Children(func() {
+					ui.Icon(c, icons.Check).FontSize(12.5).TextColor(p.Emerald)
 				})
 			}
 
-			ringBtn.Background(ringBg).Transition(theme.ColorEase).
-				Draw(func(painter *ui.Painter, r ui.Rect) {
-					drawConcentricRings(painter, r, p.RingTrack, rings)
-				})
-
-			indexDetailsPopover(a, c, t, p, ringBtn)
+			indexDetailsPopover(a, c, t, p, ringBtn, modelPhase, len(rings), reduceMotion)
 		}
 	})
 }
 
-func drawConcentricRings(painter *ui.Painter, r ui.Rect, trackCol ui.Color, rings []ringSpec) {
+func activeRingSpecs(a *state.Browser, t *ui.Theme, p theme.Palette, modelPhase state.ModelIndexPhase) []ringSpec {
+	s := &a.Search
+	var rings []ringSpec
+	if a.ScanActive() {
+		rings = append(rings, ringSpec{
+			frac:          a.ScanFraction(),
+			indeterminate: a.Progress.Total <= 0,
+			color:         p.Cobalt,
+		})
+	}
+	if spec, ok := modelIndexRingSpec(s, t, p, modelPhase); ok {
+		rings = append(rings, spec)
+	}
+	if s.DownloadingAny() {
+		rings = append(rings, ringSpec{
+			frac:          s.DownloadRingFraction(),
+			indeterminate: s.DownloadRingIndeterminate(),
+			color:         p.Violet,
+		})
+	}
+	return rings
+}
+
+func modelIndexRingSpec(s *state.PhotoSearch, t *ui.Theme, p theme.Palette, phase state.ModelIndexPhase) (ringSpec, bool) {
+	switch phase {
+	case state.ModelIndexRunning:
+		return ringSpec{
+			frac:          s.ModelIndexFraction(),
+			indeterminate: s.Index.Total <= 0,
+			color:         p.Emerald,
+		}, true
+	case state.ModelIndexPausedMemory:
+		return ringSpec{
+			frac:  s.ModelIndexFraction(),
+			pulse: true,
+			glyph: ringGlyphPause,
+			color: p.Amber,
+		}, true
+	case state.ModelIndexPausedUser:
+		return ringSpec{
+			frac:  s.ModelIndexFraction(),
+			glyph: ringGlyphPause,
+			color: p.Amber,
+		}, true
+	case state.ModelIndexOffline:
+		return ringSpec{
+			frac:  s.ModelIndexFraction(),
+			glyph: ringGlyphAlert,
+			color: p.Amber,
+		}, true
+	case state.ModelIndexError:
+		frac := s.ModelIndexFraction()
+		if s.Index.Total <= 0 {
+			frac = 1
+		}
+		return ringSpec{
+			frac:  frac,
+			glyph: ringGlyphAlert,
+			color: t.Danger,
+		}, true
+	case state.ModelIndexCompleteWithFailed:
+		return ringSpec{
+			frac:  1,
+			glyph: ringGlyphAlert,
+			color: p.Amber,
+		}, true
+	default:
+		return ringSpec{}, false
+	}
+}
+
+func indexIndicatorTooltip(a *state.Browser, phase state.ModelIndexPhase) string {
+	s := &a.Search
+	var parts []string
+	if a.ScanActive() {
+		parts = append(parts, a.ScanProgressText())
+	}
+	switch phase {
+	case state.ModelIndexRunning:
+		parts = append(parts, "内容建库中 · "+s.ModelIndexProgressText())
+	case state.ModelIndexPausedMemory:
+		parts = append(parts, fmt.Sprintf("系统内存紧张，建库已自动暂停（%d / %d），内存恢复后自动继续", s.Index.Ready, s.Index.Total))
+	case state.ModelIndexPausedUser:
+		parts = append(parts, fmt.Sprintf("建库已暂停（%d / %d），点击查看或继续", s.Index.Ready, s.Index.Total))
+	case state.ModelIndexOffline:
+		parts = append(parts, "照片来源已断开，建库已暂停")
+	case state.ModelIndexError:
+		if s.IndexErr != "" {
+			parts = append(parts, "内容建库中断："+s.IndexErr)
+		} else {
+			parts = append(parts, "内容建库中断，点击查看详情")
+		}
+	case state.ModelIndexCompleteWithFailed:
+		parts = append(parts, fmt.Sprintf("内容索引已处理完成 · %d 张就绪，%d 张失败（点击重试）", s.Index.Ready, s.Index.Failed))
+	case state.ModelIndexComplete:
+		parts = append(parts, fmt.Sprintf("内容索引已完成 · 共 %d 张照片可按画面搜索（点击查看详情）", s.Index.Ready))
+	case state.ModelIndexUnindexed:
+		parts = append(parts, fmt.Sprintf("当前目录 %d 张照片尚未建立内容索引（点击开始建库）", s.Index.Total))
+	}
+	if s.DownloadingAny() {
+		parts = append(parts, s.DownloadSummary())
+	}
+	if len(parts) == 0 {
+		return "查看扫描、建库与模型下载进度"
+	}
+	return strings.Join(parts, " · ")
+}
+
+func drawConcentricRings(painter *ui.Painter, r ui.Rect, trackCol ui.Color, rings []ringSpec, reduceMotion bool) {
 	if len(rings) == 0 {
 		return
 	}
@@ -244,15 +388,51 @@ func drawConcentricRings(painter *ui.Painter, r ui.Rect, trackCol ui.Color, ring
 		strokeW = 2.3
 	}
 
-	nowPhase := float32(painter.Now().UnixMilli()%1800) / 1800.0
+	nowMs := painter.Now().UnixMilli()
+	nowPhase := float32(nowMs%1800) / 1800.0
 	for i, ring := range rings {
 		if i >= len(radii) {
 			break
 		}
-		if ring.indeterminate {
+		if (ring.indeterminate || ring.pulse) && !reduceMotion {
 			painter.AnimationFrame()
 		}
-		drawSingleRing(painter, cx, cy, radii[i], strokeW, trackCol, ring.color, ring.frac, ring.indeterminate, nowPhase)
+		fg := ring.color
+		if ring.pulse && !reduceMotion {
+			fg = pulseColor(fg, nowMs)
+		}
+		drawSingleRing(painter, cx, cy, radii[i], strokeW, trackCol, fg, ring.frac, ring.indeterminate, nowPhase)
+	}
+	if len(rings) == 1 && rings[0].glyph != ringGlyphNone {
+		fg := rings[0].color
+		if rings[0].pulse && !reduceMotion {
+			fg = pulseColor(fg, nowMs)
+		}
+		drawRingGlyph(painter, cx, cy, radii[0], rings[0].glyph, fg)
+	}
+}
+
+func pulseColor(col ui.Color, nowMs int64) ui.Color {
+	phase := float64(nowMs%2200) / 2200.0
+	factor := float32(0.72 + 0.28*math.Cos(phase*2*math.Pi))
+	return col.Alpha((float32(col.A) / 255.0) * factor)
+}
+
+func drawRingGlyph(painter *ui.Painter, cx, cy, radius float32, glyph ringGlyph, col ui.Color) {
+	scale := radius / 12.6
+	switch glyph {
+	case ringGlyphPause:
+		barW := 2.1 * scale
+		barH := 7.4 * scale
+		gap := 2.5 * scale
+		painter.Fill(ui.Rect{X: cx - gap/2 - barW, Y: cy - barH/2, W: barW, H: barH}, col, barW/2)
+		painter.Fill(ui.Rect{X: cx + gap/2, Y: cy - barH/2, W: barW, H: barH}, col, barW/2)
+	case ringGlyphAlert:
+		stemW := 2.0 * scale
+		stemH := 5.2 * scale
+		dotR := 1.15 * scale
+		painter.Fill(ui.Rect{X: cx - stemW/2, Y: cy - 4.2*scale, W: stemW, H: stemH}, col, stemW/2)
+		painter.Fill(ui.Rect{X: cx - dotR, Y: cy + 2.3*scale, W: 2 * dotR, H: 2 * dotR}, col, dotR)
 	}
 }
 
@@ -283,7 +463,7 @@ func drawSingleRing(painter *ui.Painter, cx, cy, radius, strokeW float32, trackC
 	})
 }
 
-func indexDetailsPopover(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, anchor ui.Element) {
+func indexDetailsPopover(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, anchor ui.Element, modelPhase state.ModelIndexPhase, activeRingCount int, reduceMotion bool) {
 	s := &a.Search
 	sheetTint := ui.RGBA(252, 252, 251, 0.92)
 	if p.Dark {
@@ -291,7 +471,7 @@ func indexDetailsPopover(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.P
 	}
 	ui.PopoverBase(c, anchor, &s.IndexPopoverOpen, func(panel ui.Element) {
 		panel.AttachTo(anchor, ui.AnchorTopLeft, ui.AnchorBottomLeft).Margin(0, 0, 8, 0).
-			Width(312).Padding(14).Radius(14).
+			Width(322).Padding(14).Radius(14).
 			Material(glass.Glass{Tint: sheetTint, Clarity: 0.08}).
 			Border(1, p.GlassBorder).
 			Shadow(0, 14, 36, 0, p.PreviewShadow).
@@ -312,8 +492,8 @@ func indexDetailsPopover(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.P
 			})
 
 			scanActive := a.ScanActive()
-			modelActive := s.ModelIndexActive()
 			dlKeys := s.ActiveDownloadKeys()
+			multiRings := activeRingCount >= 2
 			shown := 0
 
 			if scanActive {
@@ -322,39 +502,25 @@ func indexDetailsPopover(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.P
 				if a.Progress.Total > 0 {
 					pctText = fmt.Sprintf("%d%%", int(a.ScanFraction()*100))
 				}
-				ringDetailRow(c, t, p, p.Cobalt, a.ScanFraction(), a.Progress.Total <= 0,
-					"扫描照片", "外圈", pctText, a.ScanProgressText(), func() {
-						popLinkButton(c, "取消扫描", t.TextMuted, a.Stopping, a.CancelTask)
-					})
+				tag := ""
+				if multiRings {
+					tag = "外圈"
+				}
+				ringDetailRow(c, t, p, ringSpec{
+					frac:          a.ScanFraction(),
+					indeterminate: a.Progress.Total <= 0,
+					color:         p.Cobalt,
+				}, reduceMotion, "扫描照片", tag, pctText, a.ScanProgressText(), func() {
+					popLinkButton(c, "取消扫描", t.TextMuted, a.Stopping, a.CancelTask)
+				})
 			}
 
-			if modelActive {
+			if modelPhase != state.ModelIndexNone {
 				if shown > 0 {
 					ui.Box(c).FillWidth().Height(1).Background(p.Hairline)
 				}
 				shown++
-				pct := int(s.ModelIndexFraction() * 100)
-				pctText := fmt.Sprintf("%d%%", pct)
-				accentCol := p.Emerald
-				if s.Paused {
-					pctText = fmt.Sprintf("已暂停 %d%%", pct)
-					accentCol = p.Amber
-				}
-				ringTag := "内圈"
-				if len(dlKeys) > 0 && scanActive {
-					ringTag = "中圈"
-				}
-				ringDetailRow(c, t, p, accentCol, s.ModelIndexFraction(), s.Index.Total <= 0 && !s.Paused,
-					"模型向量建库", ringTag, pctText, s.ModelIndexProgressText(), func() {
-						if s.Index.Failed > 0 {
-							popLinkButton(c, "重试失败", p.Amber, s.Indexing || s.Offline || s.Pressure != platform.MemoryNormal, a.RetrySearchIndex)
-						}
-						if s.Paused {
-							popLinkButton(c, "继续", p.Emerald, s.Offline || s.Pressure != platform.MemoryNormal, a.StartSearchIndex)
-						} else {
-							popLinkButton(c, "暂停", p.InkSecondary, false, a.PauseSearchIndex)
-						}
-					})
+				modelIndexPopoverSection(a, c, t, p, modelPhase, scanActive, len(dlKeys) > 0, multiRings, reduceMotion)
 			}
 
 			for _, key := range dlKeys {
@@ -381,18 +547,32 @@ func indexDetailsPopover(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.P
 						meta += fmt.Sprintf(" · %.1f MB/s", dl.SpeedBPS/(1<<20))
 					}
 				}
+				tag := ""
+				if multiRings {
+					tag = "内圈"
+				}
 				cancelKey := key
-				ringDetailRow(c, t, p, p.Violet, dl.Fraction(), indet,
-					"模型下载", "内圈", pctText, meta, func() {
-						popLinkButton(c, "取消", t.TextMuted, false, func() {
-							a.CancelSlotDownload(cancelKey)
-						})
+				ringDetailRow(c, t, p, ringSpec{
+					frac:          dl.Fraction(),
+					indeterminate: indet,
+					color:         p.Violet,
+				}, reduceMotion, "模型下载", tag, pctText, meta, func() {
+					popLinkButton(c, "取消", t.TextMuted, false, func() {
+						a.CancelSlotDownload(cancelKey)
 					})
+				})
 			}
 
 			ui.Box(c).FillWidth().Height(1).Background(p.Hairline)
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "完成后自动隐藏圆环").FontSize(11).TextColor(t.TextMuted).Grow(1).SingleLine()
+			footerNote := "建库在后台进行，照片原件始终只读"
+			switch {
+			case modelPhase == state.ModelIndexPausedMemory:
+				footerNote = "内存恢复后将自动继续建库"
+			case modelPhase == state.ModelIndexComplete && !scanActive && len(dlKeys) == 0:
+				footerNote = "新增照片后将自动增量更新索引"
+			}
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+				ui.Text(c, footerNote).FontSize(11).TextColor(t.TextMuted).Grow(1).MinWidth(0).SingleLine().TruncateMiddle()
 				popLinkButton(c, "打开模型设置", p.Cobalt, false, func() {
 					s.IndexPopoverOpen = false
 					a.OpenSearchSettings()
@@ -402,31 +582,163 @@ func indexDetailsPopover(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.P
 	})
 }
 
-func ringDetailRow(c *ui.Context, t *ui.Theme, p theme.Palette, accent ui.Color, frac float64, indet bool,
+func modelIndexPopoverSection(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, phase state.ModelIndexPhase, scanActive, hasDownloads, multiRings, reduceMotion bool) {
+	s := &a.Search
+	pct := int(s.ModelIndexFraction() * 100)
+	ringTag := ""
+	if multiRings && s.ModelIndexActive() {
+		if scanActive && hasDownloads {
+			ringTag = "中圈"
+		} else if scanActive {
+			ringTag = "内圈"
+		} else if hasDownloads {
+			ringTag = "外圈"
+		}
+	}
+
+	canResume := !s.Offline && s.Pressure != platform.MemoryCritical
+	ui.Column(c).FillWidth().Gap(8).Children(func() {
+		switch phase {
+		case state.ModelIndexComplete:
+			badgeDetailRow(c, t, p, p.Emerald, p.Emerald.Alpha(0.14), icons.Check,
+				"模型向量建库", "", "已完成 100%", s.ModelIndexProgressText(), nil)
+		case state.ModelIndexUnindexed:
+			startLabel := "开始建库"
+			if s.Pressure == platform.MemoryWarning {
+				startLabel = "强制建库"
+			}
+			badgeDetailRow(c, t, p, p.Cobalt, p.CobaltSoft, icons.Sparkles,
+				"模型向量建库", "", "未建库", s.ModelIndexProgressText(), func() {
+					popLinkButton(c, startLabel, p.Cobalt, !canResume, a.StartSearchIndex)
+				})
+		default:
+			spec, _ := modelIndexRingSpec(s, t, p, phase)
+			pctText := fmt.Sprintf("%d%%", pct)
+			metaText := s.ModelIndexProgressText()
+			var actions func()
+			switch phase {
+			case state.ModelIndexRunning:
+				if s.Index.Total <= 0 {
+					pctText = "准备中"
+				}
+				actions = func() {
+					popLinkButton(c, "暂停", p.InkSecondary, false, a.PauseSearchIndex)
+				}
+			case state.ModelIndexPausedMemory:
+				if s.Index.Failed > 0 {
+					metaText = fmt.Sprintf("已索引 %d / %d · %d 张失败", s.Index.Ready, s.Index.Total, s.Index.Failed)
+				} else {
+					metaText = fmt.Sprintf("已索引 %d / %d", s.Index.Ready, s.Index.Total)
+				}
+				if s.Pressure == platform.MemoryCritical {
+					if s.Index.Total > 0 {
+						pctText = fmt.Sprintf("内存严重不足 %d%%", pct)
+					} else {
+						pctText = "内存严重不足"
+					}
+				} else {
+					if s.Index.Total > 0 {
+						pctText = fmt.Sprintf("内存紧张暂停 %d%%", pct)
+					} else {
+						pctText = "内存紧张暂停"
+					}
+					actions = func() {
+						popLinkButton(c, "强制继续", p.Cobalt, !canResume, a.StartSearchIndex)
+					}
+				}
+			case state.ModelIndexPausedUser:
+				pctText = fmt.Sprintf("已暂停 %d%%", pct)
+				resumeLabel, resumeCol := "继续", p.Emerald
+				if s.Pressure == platform.MemoryWarning {
+					resumeLabel, resumeCol = "强制继续", p.Cobalt
+				}
+				actions = func() {
+					if s.Index.Failed > 0 {
+						popLinkButton(c, "重试失败", p.Amber, !canResume, a.RetrySearchIndex)
+					}
+					popLinkButton(c, resumeLabel, resumeCol, !canResume, a.StartSearchIndex)
+				}
+			case state.ModelIndexOffline:
+				pctText = "来源已断开"
+			case state.ModelIndexError:
+				pctText = "建库中断"
+				actions = func() {
+					popLinkButton(c, "重试", p.Cobalt, !canResume, a.StartSearchIndex)
+				}
+			case state.ModelIndexCompleteWithFailed:
+				pctText = "已完成（有失败）"
+				actions = func() {
+					popLinkButton(c, "重试失败", p.Amber, !canResume, a.RetrySearchIndex)
+				}
+			}
+			ringDetailRow(c, t, p, spec, reduceMotion, "模型向量建库", ringTag, pctText, metaText, actions)
+		}
+
+		if note := s.ModelIndexDetailNote(); note != "" {
+			bg, fg := p.AmberSoft, p.Amber
+			if phase == state.ModelIndexError {
+				bg, fg = p.DangerSoft, t.Danger
+			}
+			ui.Row(c).FillWidth().Padding(7, 9).Radius(8).Gap(6).AlignItems(ui.Start).
+				Background(bg).Children(func() {
+				ui.Icon(c, icons.Alert).FontSize(12).TextColor(fg).Padding(1.5, 0, 0, 0).Shrink(0)
+				ui.Text(c, note).FontSize(11).TextColor(fg).Grow(1).MinWidth(0)
+			})
+		}
+	})
+}
+
+func badgeDetailRow(c *ui.Context, t *ui.Theme, p theme.Palette, accent, bg ui.Color, ic *ui.SVG,
+	title, ringTag, pctText, metaText string, actions func()) {
+	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
+		ui.Box(c).Size(26, 26).Radius(999).Center().Shrink(0).
+			Background(bg).Border(1.5, accent.Alpha(0.45)).Children(func() {
+			ui.Icon(c, ic).FontSize(12).TextColor(accent)
+		})
+		detailRowText(c, t, p, accent, title, ringTag, pctText, metaText, actions)
+	})
+}
+
+func ringDetailRow(c *ui.Context, t *ui.Theme, p theme.Palette, spec ringSpec, reduceMotion bool,
 	title, ringTag, pctText, metaText string, actions func()) {
 	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
 		// Mini circular ring per active task
 		ui.Box(c).Size(26, 26).Shrink(0).Draw(func(painter *ui.Painter, r ui.Rect) {
-			nowPhase := float32(painter.Now().UnixMilli()%1800) / 1800.0
-			if indet {
+			nowMs := painter.Now().UnixMilli()
+			nowPhase := float32(nowMs%1800) / 1800.0
+			if (spec.indeterminate || spec.pulse) && !reduceMotion {
 				painter.AnimationFrame()
 			}
-			drawSingleRing(painter, r.X+r.W/2, r.Y+r.H/2, 10.5, 2.5, p.RingTrack, accent, frac, indet, nowPhase)
+			fg := spec.color
+			if spec.pulse && !reduceMotion {
+				fg = pulseColor(fg, nowMs)
+			}
+			cx, cy := r.X+r.W/2, r.Y+r.H/2
+			drawSingleRing(painter, cx, cy, 10.5, 2.5, p.RingTrack, fg, spec.frac, spec.indeterminate, nowPhase)
+			if spec.glyph != ringGlyphNone {
+				drawRingGlyph(painter, cx, cy, 10.5, spec.glyph, fg)
+			}
 		})
+		detailRowText(c, t, p, spec.color, title, ringTag, pctText, metaText, actions)
+	})
+}
 
-		ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(5).Children(func() {
-				ui.Text(c, title).FontSize(12).FontWeight(550).TextColor(t.Text).SingleLine()
+func detailRowText(c *ui.Context, t *ui.Theme, p theme.Palette, accent ui.Color,
+	title, ringTag, pctText, metaText string, actions func()) {
+	ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(5).Children(func() {
+			ui.Text(c, title).FontSize(12).FontWeight(550).TextColor(t.Text).SingleLine()
+			if ringTag != "" {
 				ui.Text(c, ringTag).FontSize(10.5).TextColor(p.InkFaint).SingleLine()
-				ui.Box(c).Grow(1)
-				ui.Text(c, pctText).FontSize(12).FontWeight(650).TextColor(accent).SingleLine()
-			})
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-				ui.Text(c, metaText).FontSize(11).TextColor(t.TextMuted).Grow(1).MinWidth(0).SingleLine().TruncateMiddle()
-				if actions != nil {
-					actions()
-				}
-			})
+			}
+			ui.Box(c).Grow(1)
+			ui.Text(c, pctText).FontSize(11.5).FontWeight(650).TextColor(accent).SingleLine()
+		})
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+			ui.Text(c, metaText).FontSize(11).TextColor(t.TextMuted).Grow(1).MinWidth(0).SingleLine().TruncateMiddle()
+			if actions != nil {
+				actions()
+			}
 		})
 	})
 }

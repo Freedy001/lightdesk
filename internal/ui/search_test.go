@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"lightdesk/internal/search"
 	"lightdesk/internal/server"
+	"lightdesk/internal/server/platform"
 	"lightdesk/internal/ui/state"
 	"lightdesk/internal/ui/theme"
 )
@@ -56,14 +57,17 @@ func TestSingleRowToolbarSettingsBarAndModal(t *testing.T) {
 		t.Fatal("settings modal did not open")
 	}
 
-	// Verify no tier recommendations and no user-editable model storage path exist.
-	for _, forbidden := range []string{"轻量快速", "均衡", "高精度", "召回模型档位", "模型存储位置", "更改目录…"} {
+	// Verify removed legacy copy, close button, and bottom save/cancel footer are absent.
+	for _, forbidden := range []string{
+		"轻量快速", "均衡", "高精度", "召回模型档位", "模型存储位置", "更改目录…",
+		"模型由应用统一托管，无需手动管理存储目录", "保存设置",
+	} {
 		if view.HasText(forbidden) {
-			t.Fatalf("forbidden legacy text %q found in settings modal", forbidden)
+			t.Fatalf("forbidden text %q found in settings modal", forbidden)
 		}
 	}
-	if !view.HasText("模型由应用统一托管，无需手动管理存储目录") {
-		t.Fatal("missing managed model storage footer note")
+	if _, ok := view.Find("关闭弹窗"); ok {
+		t.Fatal("header close button should be removed from settings modal")
 	}
 
 	// Left (召回模型) and right (二次精排) rectangular upload plates sit side-by-side with equal width.
@@ -113,6 +117,51 @@ func TestSingleRowToolbarSettingsBarAndModal(t *testing.T) {
 		t.Fatal("HF Token field should hide when ModelScope mirror is selected")
 	}
 
+	// Selecting the rerank download target must not automatically enable the 二次精排 switch.
+	if err := view.Click("下载到二次精排"); err != nil {
+		t.Fatal(err)
+	}
+	if browser.Search.DownloadTarget != search.SlotRerank {
+		t.Fatalf("download target = %q, want %q", browser.Search.DownloadTarget, search.SlotRerank)
+	}
+	if browser.Search.DraftConfig.RerankEnabled {
+		t.Fatal("selecting rerank download target should not auto-enable 二次精排")
+	}
+
+	// Verify missing-projector warning and paired-projector status render clearly on local model plates.
+	browser.Search.EmbedStatus = search.LocalModelStatus{
+		Ready:     true,
+		Filename:  "Qwen.Qwen3-VL-Embedding-2B.Q2_K.gguf",
+		Projector: "mmproj-Qwen.Qwen3-VL-Embedding-2B.f16.gguf",
+		SizeBytes: 1597192352,
+	}
+	browser.Search.RerankStatus = search.LocalModelStatus{
+		Ready:     true,
+		Filename:  "Qwen3-VL-Reranker-2B.IQ4_XS.gguf",
+		SizeBytes: 1016282976,
+	}
+	view.Frame()
+	if !view.HasText("已校验可用") || !view.HasText("视觉投影：mmproj-Qwen.Qwen3-VL-Embedding-2B.f16.gguf") {
+		t.Fatalf("paired model plate missing ready status or projector name: %q", view.Texts())
+	}
+	if !view.HasText("缺少视觉投影") || !view.HasText("未配对 mmproj，多模态看图/精排将不可用") {
+		t.Fatalf("missing-projector model plate did not surface warning copy: %q", view.Texts())
+	}
+	browser.Search.RerankStatus = search.LocalModelStatus{
+		Ready:                 true,
+		Filename:              "Qwen3-VL-Reranker-2B.IQ4_XS.gguf",
+		Projector:             "Qwen3-VL-Reranker-2B.mmproj-f16.gguf",
+		SizeBytes:             1835678208,
+		MissingRerankTemplate: true,
+	}
+	view.Frame()
+	if !view.HasText("缺少精排模板") || !view.HasText("GGUF 缺少精排模板，请换用兼容仓库") {
+		t.Fatalf("incompatible reranker plate did not surface template warning copy: %q", view.Texts())
+	}
+	browser.Search.EmbedStatus = search.LocalModelStatus{}
+	browser.Search.RerankStatus = search.LocalModelStatus{}
+	view.Frame()
+
 	// Environment tab shows ExifTool and local runtime status.
 	if err := view.Click("环境"); err != nil {
 		t.Fatal(err)
@@ -151,17 +200,20 @@ func TestSingleRowToolbarSettingsBarAndModal(t *testing.T) {
 		view.Key(ui.Cmd, ui.KeyA)
 		view.Type(field.value)
 	}
-	if err := view.Click("保存设置"); err != nil {
-		t.Fatal(err)
-	}
+	// Pressing Enter applies remote settings immediately without a Save button, keeping the dialog open until dismissed.
+	view.Key(0, ui.KeyEnter)
 	if !browser.Search.HasModel() || browser.Search.Config.Mode != search.ModeRemote {
-		t.Fatalf("remote backend did not activate from settings modal: err=%q", browser.Search.ModelErr)
+		t.Fatalf("remote backend did not activate immediately from settings modal: err=%q", browser.Search.ModelErr)
 	}
 	if remote := browser.Search.Config.Remote; remote.BaseURL != baseURL || remote.EmbedModel != embedModel {
-		t.Fatalf("manual remote settings were not saved: URL=%q model=%q", remote.BaseURL, remote.EmbedModel)
+		t.Fatalf("manual remote settings were not applied: URL=%q model=%q", remote.BaseURL, remote.EmbedModel)
 	}
+	if !browser.Search.DetailsOpen {
+		t.Fatal("settings modal should stay open after instant apply until dismissed")
+	}
+	view.Key(0, ui.KeyEscape)
 	if browser.Search.DetailsOpen {
-		t.Fatal("settings modal did not close after saving")
+		t.Fatal("Esc did not dismiss settings modal")
 	}
 }
 
@@ -212,37 +264,212 @@ func TestConcentricDualRingVisibilityAndPopover(t *testing.T) {
 	}
 	browser.Search.DetailsOpen = false
 
-	// When all three finish, concentric ring button and popover automatically hide.
+	// The indexing job emits a completion event when its last batch is committed.
 	browser.Task = ""
 	browser.Search.Indexing = false
 	browser.Search.Index = search.IndexStatus{Enabled: true, Ready: 100, Total: 100}
-	browser.Search.Downloads[search.SlotEmbed] = state.DownloadState{Active: false, BytesDone: 100 << 20, BytesTotal: 100 << 20, Stage: "done"}
+	browser.Search.IndexCompletedSeq++
 	view.Frame()
 
-	if browser.Search.IndexPopoverOpen {
-		t.Fatal("index popover should close once tasks complete")
+	if err := view.Click("查看索引详情"); err != nil {
+		t.Fatal(err)
 	}
-	if _, ok := view.Find("查看索引详情"); ok {
-		t.Fatal("concentric ring indicator should auto-hide once scan, indexing, and model downloads finish")
+	if !view.HasText("已完成 100%") || !view.HasText("模型下载") {
+		t.Fatalf("completion should appear alongside the active download: %q", view.Texts())
+	}
+	browser.Search.Downloads[search.SlotEmbed] = state.DownloadState{Stage: "done"}
+	view.Frame()
+	view.Advance(2999 * time.Millisecond)
+	if _, ok := view.Find("查看索引详情"); !ok || !view.HasText("已完成 100%") {
+		t.Fatal("index completion disappeared before three seconds")
+	}
+	view.Advance(time.Millisecond)
+	if _, ok := view.Find("查看索引详情"); ok || browser.Search.IndexPopoverOpen {
+		t.Fatal("completion indicator and popover should disappear after three seconds")
+	}
+
+	cached := state.New(t.Context(), server.New(t.TempDir()))
+	cached.Search.Index = browser.Search.Index
+	reopened := ui.NewTester(rootView(cached), 1100, 700)
+	if _, ok := reopened.Find("查看索引详情"); ok {
+		t.Fatal("reading an already completed index should not show a completion indicator")
+	}
+
+	browser.OpenSearchSettings()
+	spec := search.LocalModelSpec{Filename: "embed.gguf", Projector: "mmproj-embed.gguf"}
+	browser.Search.Config.Mode = search.ModeLocal
+	browser.Search.Config.Embed = spec
+	browser.Search.EmbedStatus = search.LocalModelStatus{Ready: true, Filename: spec.Filename, Projector: spec.Projector}
+	view.SetSize(860, 580)
+	if !view.HasText("已完成 100%") || !view.HasText("已索引 100 / 100 张 · 可按画面搜索") {
+		t.Fatalf("settings lost the completion details: %q", view.Texts())
+	}
+	plate, _ := view.Find("召回模型上传区")
+	details, ok := view.Find("照片索引详情")
+	projector, _ := view.Find("视觉投影：mmproj-embed.gguf")
+	replace, _ := view.Find("更换召回模型")
+	if !ok || details.X < plate.X || details.X+details.W > plate.X+plate.W ||
+		details.Y <= projector.Y+projector.H || details.Y+details.H > replace.Y {
+		t.Fatalf("index details should fit below the recall projector and above the actions: plate=%+v projector=%+v details=%+v actions=%+v", plate, projector, details, replace)
+	}
+
+	browser.Search.Index = search.IndexStatus{Enabled: true, Ready: 100, Total: 110}
+	browser.Search.Indexing = true
+	view.Frame()
+	if !view.HasText("建库中 90%") || !view.HasText("已索引 100 / 110") {
+		t.Fatalf("settings should update as indexing proceeds: %q", view.Texts())
 	}
 }
 
-func TestSettingsModalCloseButtonGeometry(t *testing.T) {
+func TestMemoryPressureRingPopoverAndToolbarChip(t *testing.T) {
+	browser := state.New(t.Context(), server.New(t.TempDir()))
+	browser.SetLibrary(server.Result{Root: t.TempDir()})
+	view := ui.NewTester(rootView(browser), 1200, 720)
+
+	// Active indexing shows both bottom-left ring and top toolbar inline index chip.
+	browser.Search.Indexing = true
+	browser.Search.Index = search.IndexStatus{Enabled: true, Ready: 40, Total: 100}
+	view.Frame()
+
+	if _, ok := view.Find("查看索引详情"); !ok {
+		t.Fatal("missing bottom-left ring during active indexing")
+	}
+	if _, ok := view.Find("查看内容索引状态"); !ok || !view.HasText("索引 40/100") {
+		t.Fatalf("missing toolbar indexing chip: texts=%q", view.Texts())
+	}
+
+	// Clicking the toolbar chip opens the anchored details popover; clicking again dismisses it cleanly.
+	if err := view.Click("查看内容索引状态"); err != nil {
+		t.Fatal(err)
+	}
+	if !browser.Search.IndexPopoverOpen || !view.HasText("模型向量建库") {
+		t.Fatalf("toolbar index chip did not open details popover: open=%v texts=%q", browser.Search.IndexPopoverOpen, view.Texts())
+	}
+
+	// macOS memory warning pauses indexing WITHOUT hiding the ring or forcing the popover closed.
+	browser.Search.Indexing = false
+	browser.Search.Pressure = platform.MemoryWarning
+	view.Frame()
+
+	if _, ok := view.Find("查看索引详情"); !ok {
+		t.Fatal("bottom-left ring vanished during macOS memory pressure pause")
+	}
+	if !browser.Search.IndexPopoverOpen {
+		t.Fatal("open index popover should stay open during memory pressure pause")
+	}
+	if !view.HasText("内存紧张暂停 40%") || !view.HasText("已索引 40 / 100") || !view.HasText("强制继续") || !view.HasText("内存暂停 40/100") {
+		t.Fatalf("memory pressure pause copy missing from popover or toolbar: texts=%q", view.Texts())
+	}
+
+	// Clicking "强制继续" under MemoryWarning overrides the warning so indexing can resume.
+	if err := view.Click("强制继续"); err != nil {
+		t.Fatal(err)
+	}
+	if !browser.Search.IgnoreMemoryWarning {
+		t.Fatal("clicking 强制继续 should enable IgnoreMemoryWarning")
+	}
+	// Reset override to continue testing paused UI states and MemoryCritical safety guard.
+	browser.Search.IgnoreMemoryWarning = false
+	view.Frame()
+
+	// Escalating to MemoryCritical removes the force-continue button to protect the system.
+	browser.Search.Pressure = platform.MemoryCritical
+	view.Frame()
+	if !view.HasText("内存严重不足 40%") || view.HasText("强制继续") {
+		t.Fatalf("critical memory pressure should hide 强制继续: texts=%q", view.Texts())
+	}
+	browser.Search.Pressure = platform.MemoryWarning
+	view.Frame()
+
+	// Clicking the toolbar chip while popover is open dismisses the popover rather than immediately re-opening it.
+	if err := view.Click("查看内容索引状态"); err != nil {
+		t.Fatal(err)
+	}
+	if browser.Search.IndexPopoverOpen {
+		t.Fatal("clicking toolbar chip while popover is open should dismiss it")
+	}
+
+	// Compact minimum width (860 DIP) keeps toolbar chip and all header controls unclipped.
+	view.SetSize(860, 640)
+	for _, name := range []string{"描述照片", "查看内容索引状态", "切换外观", "创建文件夹", "复制所选"} {
+		rect, ok := view.Find(name)
+		if !ok || rect.W <= 0 || rect.X < state.SidebarWidth || rect.X+rect.W > 860 {
+			t.Fatalf("860 DIP: %q missing or clipped during memory pause: %+v", name, rect)
+		}
+	}
+	if !view.HasText("内存暂停") {
+		t.Fatalf("compact toolbar chip missing short memory pause label: texts=%q", view.Texts())
+	}
+	view.SetSize(1200, 720)
+
+	// Completed with failed photos keeps indicator and retry action reachable.
+	browser.Search.Pressure = platform.MemoryNormal
+	browser.Search.Index = search.IndexStatus{Enabled: true, Ready: 95, Failed: 5, Total: 100}
+	browser.Search.IndexPopoverOpen = true
+	view.Frame()
+	if !view.HasText("已完成（有失败）") || !view.HasText("重试失败") || !view.HasText("5 张失败") {
+		t.Fatalf("partial failure state missing retry affordance: texts=%q", view.Texts())
+	}
+
+	// Error state surfaces IndexErr inside popover and toolbar chip.
+	browser.Search.Index = search.IndexStatus{Enabled: true, Ready: 40, Total: 100}
+	browser.Search.IndexErr = "推理服务连接失败"
+	view.Frame()
+	if !view.HasText("建库中断") || !view.HasText("推理服务连接失败") {
+		t.Fatalf("index error state missing error details: texts=%q", view.Texts())
+	}
+
+	// Clean completion clears the toolbar chip and briefly shows the sidebar check even with reduced motion.
+	view.SetPreferences(ui.Preferences{ReduceMotion: true})
+	browser.Search.IndexErr = ""
+	browser.Search.Index = search.IndexStatus{Enabled: true, Ready: 100, Total: 100}
+	browser.Search.IndexCompletedSeq++
+	view.Frame()
+	if _, ok := view.Find("查看内容索引状态"); ok {
+		t.Fatal("toolbar inline index chip should hide once indexing is cleanly complete")
+	}
+	if _, ok := view.Find("查看索引详情"); !ok || !view.HasText("已完成 100%") {
+		t.Fatalf("completed indicator or popover summary missing: texts=%q", view.Texts())
+	}
+	view.Advance(3 * time.Second)
+	if _, ok := view.Find("查看索引详情"); ok {
+		t.Fatal("the completed indicator should expire with reduced motion enabled")
+	}
+}
+
+func TestSettingsModalDismissFlushesPendingRemoteEdits(t *testing.T) {
 	browser := state.New(t.Context(), server.New(t.TempDir()))
 	browser.SetLibrary(server.Result{Root: t.TempDir()})
 	view := ui.NewTester(rootView(browser), 960, 720)
 	browser.OpenSearchSettings()
 	view.Frame()
 
-	closeRect, ok := view.Find("关闭弹窗")
-	if !ok || closeRect.W <= 0 || math.Abs(float64(closeRect.W-closeRect.H)) > 0.5 {
-		t.Fatalf("close button should be circular (equal W and H): %+v", closeRect)
+	if _, ok := view.Find("关闭弹窗"); ok {
+		t.Fatal("header close button should not exist in settings modal")
 	}
-	if err := view.Click("关闭弹窗"); err != nil {
+	if _, ok := view.Find("保存设置"); ok {
+		t.Fatal("save button should not exist in settings modal")
+	}
+
+	if err := view.Click("外部服务"); err != nil {
 		t.Fatal(err)
 	}
+	input, ok := view.AccessByRole(ui.RoleTextField, "召回模型名")
+	if !ok {
+		t.Fatal("missing remote embed model field")
+	}
+	r := input.Bounds
+	view.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+	view.Key(ui.Cmd, ui.KeyA)
+	view.Type("dismiss-applied-model")
+	// Dismissing via Esc should close the modal and flush the pending remote edit immediately.
+	view.Key(0, ui.KeyEscape)
 	if browser.Search.DetailsOpen {
-		t.Fatal("close button did not dismiss settings modal")
+		t.Fatal("Esc did not dismiss settings modal")
+	}
+	if !browser.Search.HasModel() || browser.Search.Config.Mode != search.ModeRemote || browser.Search.Config.Remote.EmbedModel != "dismiss-applied-model" {
+		t.Fatalf("dismissing settings modal did not apply pending remote edit: mode=%q model=%q err=%q",
+			browser.Search.Config.Mode, browser.Search.Config.Remote.EmbedModel, browser.Search.ModelErr)
 	}
 }
 

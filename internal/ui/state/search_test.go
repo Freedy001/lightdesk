@@ -1,7 +1,9 @@
 package state
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"image"
 	"image/jpeg"
@@ -14,6 +16,7 @@ import (
 
 	"lightdesk/internal/search"
 	"lightdesk/internal/server"
+	"lightdesk/internal/server/platform"
 )
 
 type searchTestModel struct {
@@ -139,7 +142,7 @@ func TestSearchSettingsRemoteAndEnvironment(t *testing.T) {
 	s.DraftConfig.Remote.BaseURL = baseURL
 	s.DraftConfig.Remote.EmbedModel = "photo-embedding-test"
 	s.DialogTab = SearchTabRemote
-	app.SaveSearchSettings()
+	app.ApplyRemoteSettings()
 	if !s.SidebarModelReady() || s.Config.Mode != search.ModeRemote || s.Config.Remote.BaseURL != baseURL {
 		t.Fatalf("remote backend failed to activate: err=%q", s.ModelErr)
 	}
@@ -147,7 +150,7 @@ func TestSearchSettingsRemoteAndEnvironment(t *testing.T) {
 	s.DialogTab = SearchTabEnv
 	app.SetMirror(search.MirrorHuggingFace)
 	s.DraftConfig.HFToken = " token-fixture "
-	app.SaveSearchSettings()
+	app.PersistSearchPreferences()
 	if s.model != model || s.Config.Mode != search.ModeRemote || s.Config.Mirror != search.MirrorHuggingFace {
 		t.Fatalf("environment settings switched backend: %+v", s.Config.Remote)
 	}
@@ -172,6 +175,11 @@ func TestSearchSlotUploadRemovalAndTokenValidation(t *testing.T) {
 	if err := app.LoadUserData(dir); err != nil {
 		t.Fatal(err)
 	}
+	bin := filepath.Join(t.TempDir(), search.ServerBinaryName())
+	if err := os.WriteFile(bin, []byte("fixture server"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LIGHTDESK_LLAMA_SERVER", bin)
 	file := filepath.Join(t.TempDir(), "weights.gguf")
 	if err := os.WriteFile(file, []byte("weights"), 0600); err != nil {
 		t.Fatal(err)
@@ -180,9 +188,53 @@ func TestSearchSlotUploadRemovalAndTokenValidation(t *testing.T) {
 	for _, slot := range []string{search.SlotEmbed, search.SlotRerank} {
 		app.UploadModelFiles(slot, []string{file})
 	}
-	if !s.EmbedStatus.Ready || !s.RerankStatus.Ready || s.DraftConfig.Embed.Filename != s.DraftConfig.Rerank.Filename ||
-		s.ModelsDir() != search.DefaultModelsDir(dir) {
-		t.Fatalf("unexpected slot state: embed=%+v rerank=%+v error=%q", s.EmbedStatus, s.RerankStatus, s.ModelErr)
+	defer app.ClosePhotoSearch()
+	if !s.EmbedStatus.Ready || !s.RerankStatus.Ready || !s.EmbedStatus.MissingProjector() || !s.RerankStatus.MissingProjector() ||
+		s.DraftConfig.Embed.Filename != s.DraftConfig.Rerank.Filename ||
+		s.ModelsDir() != search.DefaultModelsDir(dir) || !s.HasModel() || s.Config.Mode != search.ModeLocal {
+		t.Fatalf("unexpected slot state: embed=%+v rerank=%+v mode=%q hasModel=%t error=%q", s.EmbedStatus, s.RerankStatus, s.Config.Mode, s.HasModel(), s.ModelErr)
+	}
+	if s.ModelErr == "" {
+		t.Fatal("uploading a local model without mmproj should warn the user immediately")
+	}
+	pairDir := t.TempDir()
+	pairWeights := filepath.Join(pairDir, "Qwen3-VL-Reranker-2B.IQ4_XS.gguf")
+	pairProj := filepath.Join(pairDir, "Qwen3-VL-Reranker-2B.mmproj-f16.gguf")
+	if err := os.WriteFile(pairWeights, []byte("rerank-weights"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pairProj, []byte("rerank-proj"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	app.UploadModelFiles(search.SlotRerank, []string{pairWeights})
+	if !s.RerankStatus.Ready || s.RerankStatus.MissingProjector() || s.RerankStatus.Projector != "Qwen3-VL-Reranker-2B.mmproj-f16.gguf" || s.ModelErr != "" {
+		t.Fatalf("infix sibling projector was not paired cleanly: status=%+v err=%q", s.RerankStatus, s.ModelErr)
+	}
+
+	// Uploading a GGUF reranker that lacks tokenizer.chat_template.rerank warns immediately.
+	incompatDir := t.TempDir()
+	var gguf bytes.Buffer
+	gguf.WriteString("GGUF")
+	_ = binary.Write(&gguf, binary.LittleEndian, uint32(3))
+	_ = binary.Write(&gguf, binary.LittleEndian, uint64(0))
+	_ = binary.Write(&gguf, binary.LittleEndian, uint64(1))
+	key, val := "general.architecture", "qwen3vl"
+	_ = binary.Write(&gguf, binary.LittleEndian, uint64(len(key)))
+	gguf.WriteString(key)
+	_ = binary.Write(&gguf, binary.LittleEndian, uint32(8))
+	_ = binary.Write(&gguf, binary.LittleEndian, uint64(len(val)))
+	gguf.WriteString(val)
+	incompatWeights := filepath.Join(incompatDir, "bad-reranker.gguf")
+	incompatProj := filepath.Join(incompatDir, "bad-reranker.mmproj-f16.gguf")
+	if err := os.WriteFile(incompatWeights, gguf.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(incompatProj, []byte("proj"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	app.UploadModelFiles(search.SlotRerank, []string{incompatWeights})
+	if !s.RerankStatus.IncompatibleReranker() || s.ModelErr == "" {
+		t.Fatalf("incompatible reranker GGUF should warn immediately: status=%+v err=%q", s.RerankStatus, s.ModelErr)
 	}
 	app.RemoveModelSlot(search.SlotRerank)
 	if s.RerankStatus.Ready || !s.EmbedStatus.Ready || s.DraftConfig.RerankEnabled {
@@ -198,8 +250,8 @@ func TestSearchSlotUploadRemovalAndTokenValidation(t *testing.T) {
 		t.Fatalf("download panel or token validation state incorrect: %+v", s.Downloads)
 	}
 	app.SetMirror(search.MirrorHFMirror)
-	if s.HFTokenErr != "" || s.MirrorLabel() != "HF-Mirror" {
-		t.Fatal("switching mirror should clear the token error")
+	if s.HFTokenErr != "" || s.MirrorLabel() != "HF-Mirror" || s.Config.Mirror != search.MirrorHFMirror {
+		t.Fatal("switching mirror should immediately persist and clear the token error")
 	}
 }
 
@@ -223,9 +275,10 @@ func TestSearchStateIgnoresLegacyStoragePath(t *testing.T) {
 	}
 }
 
-func TestSavingRerankSlotChangesKeepsActiveIndex(t *testing.T) {
+func TestImmediateRerankSlotChangesKeepActiveIndex(t *testing.T) {
 	app := New(t.Context(), server.New(t.TempDir()))
-	if err := app.LoadUserData(t.TempDir()); err != nil {
+	dir := t.TempDir()
+	if err := app.LoadUserData(dir); err != nil {
 		t.Fatal(err)
 	}
 	s := &app.Search
@@ -234,41 +287,69 @@ func TestSavingRerankSlotChangesKeepsActiveIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("LIGHTDESK_LLAMA_SERVER", bin)
-	for _, slot := range []string{search.SlotEmbed, search.SlotRerank} {
-		dir := t.TempDir()
-		file := filepath.Join(dir, slot+".gguf")
-		if err := os.WriteFile(file, []byte(slot), 0600); err != nil {
-			t.Fatal(err)
-		}
-		app.UploadModelFiles(slot, []string{file})
+
+	// Upload recall model with projector -> activates immediately without clicking save.
+	embedDir := t.TempDir()
+	embedFile := filepath.Join(embedDir, "embed.gguf")
+	embedProj := filepath.Join(embedDir, "mmproj-embed.gguf")
+	if err := os.WriteFile(embedFile, []byte("embed"), 0600); err != nil {
+		t.Fatal(err)
 	}
-	s.DraftConfig.RerankEnabled = true
-	app.SaveSearchSettings()
+	if err := os.WriteFile(embedProj, []byte("embed-proj"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	app.UploadModelFiles(search.SlotEmbed, []string{embedFile})
 	defer app.ClosePhotoSearch()
-	if s.model == nil || !s.model.SupportsRerank() || s.ModelErr != "" {
-		t.Fatalf("failed to start local backend: %q", s.ModelErr)
+	if s.model == nil || s.model.SupportsRerank() || s.ModelErr != "" || s.Config.Mode != search.ModeLocal {
+		t.Fatalf("uploading recall model should activate immediately: model=%v err=%q", s.model, s.ModelErr)
 	}
+
 	model, version := s.model, s.model.IndexVersion()
 	index := search.IndexStatus{Enabled: true, Ready: 3, Total: 4}
 	s.Index = index
+
+	// Turning rerank on before a rerank model exists unlocks the UI switch without disrupting the active embedder.
+	app.SetLocalRerankEnabled(true)
+	if !s.DraftConfig.RerankEnabled || s.Config.RerankEnabled || s.model != model || s.model.SupportsRerank() {
+		t.Fatalf("enabling empty rerank slot disturbed active runtime: draft=%t cfg=%t", s.DraftConfig.RerankEnabled, s.Config.RerankEnabled)
+	}
+
+	// Uploading reranker immediately hot-enables reranking without disturbing the active index.
+	rerankDir := t.TempDir()
+	rerankFile := filepath.Join(rerankDir, "rerank.gguf")
+	rerankProj := filepath.Join(rerankDir, "rerank.mmproj-f16.gguf")
+	if err := os.WriteFile(rerankFile, []byte("rerank"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(rerankProj, []byte("rerank-proj"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	app.UploadModelFiles(search.SlotRerank, []string{rerankFile})
+	if s.model != model || s.model.IndexVersion() != version || s.Index != index || !s.model.SupportsRerank() || !s.Config.RerankEnabled || s.ModelErr != "" {
+		t.Fatalf("uploading reranker did not immediately hot-activate: supports=%t err=%q", s.model.SupportsRerank(), s.ModelErr)
+	}
+
+	// Persisted config already reflects the active reranker and projector.
+	persisted, err := search.LoadConfig(filepath.Join(dir, "search-config.json"))
+	if err != nil || !persisted.RerankEnabled || persisted.Rerank.Projector != "rerank.mmproj-f16.gguf" {
+		t.Fatalf("persisted config missing active reranker: %+v, err=%v", persisted, err)
+	}
+
+	// Removing reranker immediately disables reranking and deletes only reranker files.
 	rerank := s.Config.Rerank
 	app.RemoveModelSlot(search.SlotRerank)
-	if !search.InspectLocalModel(s.ModelsDir(), rerank).Ready {
-		t.Fatal("removed an active reranker before settings were saved")
-	}
-	app.SaveSearchSettings()
 	if s.model != model || s.model.IndexVersion() != version || s.Index != index || s.model.SupportsRerank() {
 		t.Fatalf("removing the reranker disturbed the active index: %+v, error %q", s.Index, s.ModelErr)
 	}
 	if search.InspectLocalModel(s.ModelsDir(), rerank).Ready || !s.EmbedStatus.Ready {
-		t.Fatal("saved removal should delete only the reranker")
+		t.Fatal("immediate removal should delete only the reranker")
 	}
 
+	// Removing recall model immediately disables the local backend and deletes recall files.
 	embed := s.Config.Embed
 	app.RemoveModelSlot(search.SlotEmbed)
-	app.SaveSearchSettings()
 	if search.InspectLocalModel(s.ModelsDir(), embed).Ready || s.HasModel() || s.Config.Mode != search.ModeUnconfigured {
-		t.Fatalf("removing recall should disable the local backend: %q", s.ModelErr)
+		t.Fatalf("removing recall should immediately disable the local backend: %q", s.ModelErr)
 	}
 }
 
@@ -310,26 +391,181 @@ func TestIndexRingsAndGalleryInsets(t *testing.T) {
 		t.Fatal("paused, unfinished model index should remain visible")
 	}
 	s.Index.Ready = 9
-	if s.ModelIndexActive() || app.AnyIndexRingActive() || s.ModelIndexFraction() != 1 {
-		t.Fatal("model index ring should hide once all photos have been processed")
+	if s.ModelIndexPhase() != ModelIndexCompleteWithFailed || !s.ModelIndexActive() || !app.AnyIndexRingActive() || s.ModelIndexFraction() != 1 {
+		t.Fatalf("completed index with failed photos should stay active for retry: phase=%v", s.ModelIndexPhase())
+	}
+	s.Index.Ready, s.Index.Failed = 10, 0
+	if s.ModelIndexPhase() != ModelIndexComplete || s.ModelIndexActive() || app.AnyIndexRingActive() || app.IndexIndicatorVisible() || s.ModelIndexFraction() != 1 {
+		t.Fatalf("cleanly completed index should no longer require a steady indicator: phase=%v active=%v visible=%v",
+			s.ModelIndexPhase(), s.ModelIndexActive(), app.IndexIndicatorVisible())
 	}
 	s.Indexing = true
-	if s.ModelIndexActive() {
-		t.Fatal("completion should hide the ring before the index job exits")
+	if s.ModelIndexActive() || s.ModelIndexPhase() != ModelIndexComplete {
+		t.Fatal("completion should settle the ring before the index job exits")
 	}
 
 	// Model download activates the download progress ring and hides on completion.
+	s.Index, s.Indexing = search.IndexStatus{}, false
 	s.Downloads[search.SlotEmbed] = DownloadState{Active: true, BytesDone: 35, BytesTotal: 100, Stage: "downloading"}
 	if !s.DownloadingAny() || !app.AnyIndexRingActive() || s.DownloadRingFraction() != 0.35 || s.DownloadRingIndeterminate() {
 		t.Fatalf("active download ring state unexpected: frac=%v indet=%v", s.DownloadRingFraction(), s.DownloadRingIndeterminate())
 	}
 	s.Downloads[search.SlotEmbed] = DownloadState{Active: false, BytesDone: 100, BytesTotal: 100, Stage: "done"}
-	if s.DownloadingAny() || app.AnyIndexRingActive() {
-		t.Fatal("completed download should hide the ring")
+	if s.DownloadingAny() || app.AnyIndexRingActive() || app.IndexIndicatorVisible() {
+		t.Fatal("completed download with no index should hide the ring")
 	}
 
 	app.Warnings = []string{"source warning"}
 	if app.GalleryTopInset() != 110 {
 		t.Fatal("warning row should reserve 110 points above the gallery")
+	}
+}
+
+func TestMemoryPressurePauseAndIndexLifecyclePhases(t *testing.T) {
+	app := New(t.Context(), server.New(t.TempDir()))
+	s := &app.Search
+	s.model = searchTestModel{started: make(chan struct{}), release: make(chan struct{})}
+
+	// Unindexed local folder with configured model exposes ModelIndexUnindexed.
+	s.Index = search.IndexStatus{Enabled: false, Total: 25}
+	if app.ModelIndexPhase() != ModelIndexUnindexed || s.ModelIndexActive() || !app.IndexIndicatorVisible() {
+		t.Fatalf("expected unindexed persistent indicator: phase=%v active=%v visible=%v",
+			app.ModelIndexPhase(), s.ModelIndexActive(), app.IndexIndicatorVisible())
+	}
+
+	// Active indexing paused by macOS memory pressure stays visible as ModelIndexPausedMemory.
+	s.Index = search.IndexStatus{Enabled: true, Ready: 10, Total: 25}
+	s.Indexing = true
+	app.applySearchPressure(platform.MemoryWarning)
+	if s.Indexing || s.Paused {
+		t.Fatalf("memory warning should stop indexing without setting manual pause: indexing=%v paused=%v", s.Indexing, s.Paused)
+	}
+	if app.ModelIndexPhase() != ModelIndexPausedMemory || !s.ModelIndexActive() || !app.IndexIndicatorVisible() {
+		t.Fatalf("memory warning must keep index indicator visible: phase=%v active=%v visible=%v",
+			app.ModelIndexPhase(), s.ModelIndexActive(), app.IndexIndicatorVisible())
+	}
+	if s.ModelIndexDetailNote() == "" || s.ModelIndexProgressText() != "内存紧张已暂停 · 10 / 25" {
+		t.Fatalf("unexpected memory pause text: progress=%q note=%q", s.ModelIndexProgressText(), s.ModelIndexDetailNote())
+	}
+
+	// Escalating to MemoryCritical keeps paused indicator and blocks content search with a clear reason.
+	app.applySearchPressure(platform.MemoryCritical)
+	if app.ModelIndexPhase() != ModelIndexPausedMemory || s.ModelIndexProgressText() != "内存严重不足已暂停 · 10 / 25" {
+		t.Fatalf("unexpected critical pressure state: phase=%v text=%q", app.ModelIndexPhase(), s.ModelIndexProgressText())
+	}
+	s.Draft = "日落"
+	app.SubmitContentSearch()
+	if s.QueryErr == "" {
+		t.Fatal("submitting search under critical memory pressure should explain why search is unavailable")
+	}
+
+	// User manually pausing during memory pressure switches to ModelIndexPausedUser.
+	app.PauseSearchIndex()
+	if app.ModelIndexPhase() != ModelIndexPausedUser || s.ModelIndexDetailNote() == "" {
+		t.Fatalf("manual pause under memory pressure unexpected: phase=%v note=%q", app.ModelIndexPhase(), s.ModelIndexDetailNote())
+	}
+
+	// Recovering memory pressure does not override an explicit manual pause.
+	app.applySearchPressure(platform.MemoryNormal)
+	if app.ModelIndexPhase() != ModelIndexPausedUser || s.Indexing {
+		t.Fatalf("memory recovery should respect explicit manual pause: phase=%v indexing=%v", app.ModelIndexPhase(), s.Indexing)
+	}
+
+	// Indexing error surfaces ModelIndexError and error detail note.
+	s.Paused = false
+	s.IndexErr = "推理进程意外退出"
+	if app.ModelIndexPhase() != ModelIndexError || !s.ModelIndexActive() || s.ModelIndexDetailNote() != "推理进程意外退出" {
+		t.Fatalf("index error state unexpected: phase=%v note=%q", app.ModelIndexPhase(), s.ModelIndexDetailNote())
+	}
+
+	// Offline source reports ModelIndexOffline.
+	s.IndexErr = ""
+	s.Offline = true
+	if app.ModelIndexPhase() != ModelIndexOffline || !s.ModelIndexActive() {
+		t.Fatalf("offline index state unexpected: phase=%v", app.ModelIndexPhase())
+	}
+
+	// System Photos hides local content index indicators completely.
+	s.Offline = false
+	s.Index = search.IndexStatus{Enabled: true, Ready: 25, Total: 25}
+	app.SystemPhotos.Active = true
+	if app.ModelIndexPhase() != ModelIndexNone || app.IndexIndicatorVisible() {
+		t.Fatalf("system photos should hide local index indicator: phase=%v visible=%v",
+			app.ModelIndexPhase(), app.IndexIndicatorVisible())
+	}
+}
+
+func TestForceResumeIndexingUnderMemoryWarning(t *testing.T) {
+	root := t.TempDir()
+	file, err := os.Create(filepath.Join(root, "photo.jpg"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = jpeg.Encode(file, image.NewGray(image.Rect(0, 0, 16, 16)), nil)
+	file.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	app := New(t.Context(), server.New(t.TempDir()))
+	app.Search.model = searchTestModel{started: make(chan struct{}), release: make(chan struct{}), noRerank: true}
+	updates := make(chan func(), 64)
+	app.Update = func(fn func()) { updates <- fn }
+	deadline, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	waitFor := func(ready func() bool) {
+		t.Helper()
+		for !ready() {
+			select {
+			case fn := <-updates:
+				fn()
+			case <-deadline.Done():
+				t.Fatalf("timed out waiting for index state: phase=%v indexing=%v index=%+v err=%q",
+					app.ModelIndexPhase(), app.Search.Indexing, app.Search.Index, app.Search.IndexErr)
+			}
+		}
+	}
+
+	app.Scan(root)
+	waitFor(func() bool { return app.Task == "" && app.Search.Index.Total == 1 })
+
+	// Under MemoryWarning, automatic indexing stays paused until the user forces it.
+	app.applySearchPressure(platform.MemoryWarning)
+	if !app.Search.IndexBlockedByMemory() || !app.Search.CanForceResumeIndex() {
+		t.Fatalf("expected memory warning to pause indexing with force-resume available")
+	}
+
+	// Clicking "强制继续" (StartSearchIndex) overrides MemoryWarning and completes indexing.
+	app.StartSearchIndex()
+	if !app.Search.IgnoreMemoryWarning || app.Search.IndexBlockedByMemory() {
+		t.Fatalf("StartSearchIndex under MemoryWarning should set IgnoreMemoryWarning")
+	}
+	// Another MemoryWarning notification must not interrupt an explicitly force-resumed run.
+	app.applySearchPressure(platform.MemoryWarning)
+	if !app.Search.IgnoreMemoryWarning || app.Search.IndexBlockedByMemory() {
+		t.Fatalf("repeated MemoryWarning must not cancel force-resumed indexing")
+	}
+	waitFor(func() bool { return !app.Search.Indexing && app.Search.Index.Ready == 1 })
+	if app.ModelIndexPhase() != ModelIndexComplete || app.Search.IgnoreMemoryWarning {
+		t.Fatalf("completed force-resumed run should settle and clear override: phase=%v ignore=%v",
+			app.ModelIndexPhase(), app.Search.IgnoreMemoryWarning)
+	}
+	if s := &app.Search; s.IndexCompletedSeq != 1 {
+		t.Fatalf("successful indexing should emit one completion event, got %d", s.IndexCompletedSeq)
+	}
+
+	// Escalation to MemoryCritical clears override and blocks force-resume to protect the system.
+	app.Search.Index = search.IndexStatus{Enabled: true, Ready: 0, Total: 10}
+	app.applySearchPressure(platform.MemoryWarning)
+	app.Search.IgnoreMemoryWarning = true
+	app.Search.Indexing = true
+	app.applySearchPressure(platform.MemoryCritical)
+	if app.Search.IgnoreMemoryWarning || app.Search.Indexing || !app.Search.IndexBlockedByMemory() || app.Search.CanForceResumeIndex() {
+		t.Fatalf("MemoryCritical must revoke override and halt indexing: ignore=%v indexing=%v",
+			app.Search.IgnoreMemoryWarning, app.Search.Indexing)
+	}
+	app.StartSearchIndex()
+	if app.Search.IgnoreMemoryWarning || !app.Search.IndexBlockedByMemory() {
+		t.Fatalf("MemoryCritical must remain blocked even after StartSearchIndex")
 	}
 }

@@ -132,8 +132,12 @@ func (s *Service) Search(ctx context.Context, model Backend, req Request, emit f
 		emit(Update{Stage: Ranked, Photos: candidates, Done: len(candidates), Total: len(candidates)})
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, rerankLimit)
-	defer cancel()
+	// The local runtime already bounds each batch, including model startup.
+	if _, local := model.(*Runtime); !local {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, rerankLimit)
+		defer cancel()
+	}
 	ranked, err := s.rerank(ctx, model, req.Source, query, candidates, emit)
 	if err != nil {
 		return err

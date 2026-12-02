@@ -34,6 +34,21 @@ const (
 	SearchError
 )
 
+// ModelIndexPhase represents the user-visible lifecycle state of vector content indexing.
+type ModelIndexPhase int
+
+const (
+	ModelIndexNone ModelIndexPhase = iota
+	ModelIndexUnindexed
+	ModelIndexRunning
+	ModelIndexPausedMemory
+	ModelIndexPausedUser
+	ModelIndexOffline
+	ModelIndexError
+	ModelIndexCompleteWithFailed
+	ModelIndexComplete
+)
+
 const RuntimeDownloadKey = "runtime"
 
 // DownloadState tracks live progress for a model slot or the runtime archive.
@@ -86,14 +101,16 @@ type PhotoSearch struct {
 	RemoteTestMsg string
 	RemoteDims    int
 
-	Index            search.IndexStatus
-	Indexing, Paused bool
-	IndexErr         string
-	Offline          bool
-	Phase            SearchPhase
-	Done, Total      int
-	QueryErr         string
-	Pressure         platform.MemoryPressure
+	Index               search.IndexStatus
+	Indexing, Paused    bool
+	IgnoreMemoryWarning bool
+	IndexErr            string
+	IndexCompletedSeq   uint64
+	Offline             bool
+	Phase               SearchPhase
+	Done, Total         int
+	QueryErr            string
+	Pressure            platform.MemoryPressure
 
 	service                  *search.Service
 	model                    search.Backend
@@ -106,6 +123,9 @@ type PhotoSearch struct {
 	indexCancel, queryCancel context.CancelFunc
 	downloadCancels          map[string]context.CancelFunc
 	pendingRemovals          []search.LocalModelSpec
+	remoteDirty              bool
+	pendingMode              search.BackendMode
+	postApplyWarn            string
 	candidates, deferred     []server.Photo
 }
 
@@ -202,11 +222,71 @@ func (a *Browser) ScanProgressText() string {
 	return fmt.Sprintf("已扫描 %d / %d", a.Progress.Done, a.Progress.Total)
 }
 
+func (s *PhotoSearch) IndexBlockedByMemory() bool {
+	if s.Pressure == platform.MemoryCritical {
+		return true
+	}
+	return s.Pressure == platform.MemoryWarning && !s.IgnoreMemoryWarning
+}
+
+func (s *PhotoSearch) CanForceResumeIndex() bool {
+	return !s.Offline && s.Pressure == platform.MemoryWarning
+}
+
+func (s *PhotoSearch) ModelIndexPhase() ModelIndexPhase {
+	if s.scanning || s.LoadingModel {
+		return ModelIndexNone
+	}
+	if s.Index.Enabled && s.Index.Total > 0 {
+		if s.Offline {
+			return ModelIndexOffline
+		}
+		if s.Index.Ready+s.Index.Failed >= s.Index.Total {
+			if s.Index.Failed > 0 {
+				return ModelIndexCompleteWithFailed
+			}
+			return ModelIndexComplete
+		}
+		switch {
+		case s.Indexing:
+			return ModelIndexRunning
+		case s.IndexErr != "":
+			return ModelIndexError
+		case s.Paused:
+			return ModelIndexPausedUser
+		case s.Pressure != platform.MemoryNormal:
+			return ModelIndexPausedMemory
+		default:
+			return ModelIndexNone
+		}
+	}
+	switch {
+	case s.Indexing:
+		return ModelIndexRunning
+	case s.IndexErr != "":
+		return ModelIndexError
+	case s.HasModel() && !s.Offline && s.Index.Total > 0 && !s.Index.Enabled:
+		return ModelIndexUnindexed
+	default:
+		return ModelIndexNone
+	}
+}
+
+func (a *Browser) ModelIndexPhase() ModelIndexPhase {
+	if a.SystemPhotos.Active {
+		return ModelIndexNone
+	}
+	return a.Search.ModelIndexPhase()
+}
+
 func (s *PhotoSearch) ModelIndexActive() bool {
-	if s.Index.Total > 0 && s.Index.Ready+s.Index.Failed >= s.Index.Total {
+	switch s.ModelIndexPhase() {
+	case ModelIndexRunning, ModelIndexPausedMemory, ModelIndexPausedUser,
+		ModelIndexOffline, ModelIndexError, ModelIndexCompleteWithFailed:
+		return true
+	default:
 		return false
 	}
-	return s.Indexing || s.Paused && s.Index.Enabled && s.Index.Total > 0
 }
 
 func (s *PhotoSearch) ModelIndexFraction() float64 {
@@ -214,16 +294,71 @@ func (s *PhotoSearch) ModelIndexFraction() float64 {
 }
 
 func (s *PhotoSearch) ModelIndexProgressText() string {
-	if s.Paused && s.ModelIndexActive() {
+	switch s.ModelIndexPhase() {
+	case ModelIndexPausedMemory:
+		if s.Pressure == platform.MemoryCritical {
+			return fmt.Sprintf("内存严重不足已暂停 · %d / %d", s.Index.Ready, s.Index.Total)
+		}
+		return fmt.Sprintf("内存紧张已暂停 · %d / %d", s.Index.Ready, s.Index.Total)
+	case ModelIndexPausedUser:
 		return fmt.Sprintf("建库已暂停 · %d / %d", s.Index.Ready, s.Index.Total)
+	case ModelIndexOffline:
+		return fmt.Sprintf("来源已断开 · %d / %d", s.Index.Ready, s.Index.Total)
+	case ModelIndexError:
+		if s.Index.Total > 0 {
+			return fmt.Sprintf("建库中断 · %d / %d", s.Index.Ready, s.Index.Total)
+		}
+		return "内容索引中断"
+	case ModelIndexCompleteWithFailed:
+		return fmt.Sprintf("已索引 %d / %d · %d 张失败", s.Index.Ready, s.Index.Total, s.Index.Failed)
+	case ModelIndexComplete:
+		return fmt.Sprintf("已索引 %d / %d 张 · 可按画面搜索", s.Index.Ready, s.Index.Total)
+	case ModelIndexUnindexed:
+		return fmt.Sprintf("共 %d 张照片尚未建立索引", s.Index.Total)
+	case ModelIndexRunning:
+		if s.Index.Total <= 0 {
+			return "正在准备内容索引…"
+		}
+		if s.Index.Failed > 0 {
+			return fmt.Sprintf("已索引 %d / %d · %d 张失败", s.Index.Ready, s.Index.Total, s.Index.Failed)
+		}
+		return fmt.Sprintf("已索引 %d / %d", s.Index.Ready, s.Index.Total)
+	default:
+		if !s.Index.Enabled && s.Index.Total <= 0 {
+			return "待建立内容索引"
+		}
+		return fmt.Sprintf("已索引 %d / %d", s.Index.Ready, s.Index.Total)
 	}
-	if s.Index.Total <= 0 && s.Indexing {
-		return "正在准备内容索引…"
+}
+
+func (s *PhotoSearch) ModelIndexDetailNote() string {
+	switch s.ModelIndexPhase() {
+	case ModelIndexRunning:
+		if s.Pressure == platform.MemoryWarning && s.IgnoreMemoryWarning {
+			return "系统内存紧张，正按手动指令继续建库（已自动卸载闲置精排进程）。"
+		}
+		return ""
+	case ModelIndexPausedMemory:
+		if s.Pressure == platform.MemoryCritical {
+			return "系统内存严重不足，建库与搜索已自动暂停，内存恢复后将自动继续。"
+		}
+		if s.Index.Ready > 0 {
+			return fmt.Sprintf("系统内存紧张，已自动暂停（已索引的 %d 张仍可搜索）；恢复后将自动继续，也可点「强制继续」。", s.Index.Ready)
+		}
+		return "系统内存紧张，已自动暂停建库；恢复后将自动继续，也可点「强制继续」。"
+	case ModelIndexPausedUser:
+		if s.Pressure == platform.MemoryCritical {
+			return "当前系统内存严重不足，待内存恢复后可继续建库。"
+		}
+		if s.Pressure == platform.MemoryWarning {
+			return "当前系统内存紧张，可等待恢复，或点「强制继续」立即建库。"
+		}
+		return ""
+	case ModelIndexError:
+		return s.IndexErr
+	default:
+		return ""
 	}
-	if !s.Index.Enabled && s.Index.Total <= 0 {
-		return "待建立内容索引"
-	}
-	return fmt.Sprintf("已索引 %d / %d", s.Index.Ready, s.Index.Total)
 }
 
 func progressFraction(done, total int) float64 {
@@ -234,7 +369,12 @@ func progressFraction(done, total int) float64 {
 }
 
 func (a *Browser) AnyIndexRingActive() bool {
-	return a.ScanActive() || a.Search.ModelIndexActive() || a.Search.DownloadingAny()
+	return a.ScanActive() || (!a.SystemPhotos.Active && a.Search.ModelIndexActive()) || a.Search.DownloadingAny()
+}
+
+func (a *Browser) IndexIndicatorVisible() bool {
+	phase := a.ModelIndexPhase()
+	return a.ScanActive() || a.Search.DownloadingAny() || (phase != ModelIndexNone && phase != ModelIndexComplete)
 }
 
 func (s *PhotoSearch) SidebarModelReady() bool { return s.HasModel() && !s.LoadingModel }
@@ -286,33 +426,20 @@ func (s *PhotoSearch) DownloadSummary() string {
 	return ""
 }
 
-func (s *PhotoSearch) DraftLocalEmbedChanged() bool {
-	return !s.HasModel() || s.Config.Mode != search.ModeLocal ||
-		s.DraftConfig.Embed.Filename != s.Config.Embed.Filename ||
-		s.DraftConfig.Embed.Projector != s.Config.Embed.Projector ||
-		s.DraftConfig.Accel != s.Config.Accel
+func localEmbedChanged(active, next search.Config) bool {
+	return active.Mode != search.ModeLocal ||
+		next.Embed.Filename != active.Embed.Filename ||
+		next.Embed.Projector != active.Embed.Projector ||
+		next.Accel != active.Accel
 }
 
-func (s *PhotoSearch) DraftLocalRerankOnlyChanged() bool {
-	return !s.DraftLocalEmbedChanged() && (s.DraftConfig.RerankEnabled != s.Config.RerankEnabled ||
-		s.DraftConfig.RerankEnabled && (s.DraftConfig.Rerank.Filename != s.Config.Rerank.Filename ||
-			s.DraftConfig.Rerank.Projector != s.Config.Rerank.Projector))
+func localRerankChanged(active, next search.Config) bool {
+	return next.RerankEnabled != active.RerankEnabled ||
+		next.RerankEnabled && (next.Rerank.Filename != active.Rerank.Filename ||
+			next.Rerank.Projector != active.Rerank.Projector)
 }
 
-func (s *PhotoSearch) DraftRemoteChanged() bool {
-	return !s.HasModel() || s.Config.Mode != search.ModeRemote || s.DraftConfig.Remote != s.Config.Remote
-}
-
-func (s *PhotoSearch) DraftActionLabel() string {
-	switch {
-	case s.LoadingModel:
-		return "加载中…"
-	case s.DownloadingAny():
-		return "下载中…"
-	default:
-		return "保存设置"
-	}
-}
+func (s *PhotoSearch) RemoteDirty() bool { return s.remoteDirty }
 
 func (s *PhotoSearch) MirrorLabel() string {
 	switch s.DraftConfig.Mirror {
@@ -417,8 +544,8 @@ func (a *Browser) OpenSearchSettings() {
 
 func (a *Browser) RefreshSearchAssetStatus() {
 	s := &a.Search
-	s.EmbedStatus = search.InspectLocalModel(s.ModelsDir(), s.DraftConfig.Embed)
-	s.RerankStatus = search.InspectLocalModel(s.ModelsDir(), s.DraftConfig.Rerank)
+	s.EmbedStatus = search.InspectLocalSlot(s.ModelsDir(), search.SlotEmbed, s.DraftConfig.Embed)
+	s.RerankStatus = search.InspectLocalSlot(s.ModelsDir(), search.SlotRerank, s.DraftConfig.Rerank)
 	_, s.RuntimeReady = search.ResolveRuntimeBinary(s.RuntimeDir(a.Lib), s.DraftConfig.Accel)
 }
 
@@ -466,6 +593,7 @@ func (a *Browser) TestRemoteConnection() {
 			s.RemoteDims = res.Dimensions
 			s.DraftConfig.Remote.Dimensions = res.Dimensions
 			s.RemoteTestMsg = fmt.Sprintf("已连通 · 自动识别 %d 维向量（%d ms）", res.Dimensions, max(1, res.Latency.Milliseconds()))
+			a.ApplyRemoteSettings()
 			a.refreshSearchCacheInfo()
 		})
 	})
@@ -543,7 +671,7 @@ func (a *Browser) RemoveModelSlot(slot string) {
 	if slot == search.SlotRerank {
 		s.DraftConfig.RerankEnabled = false
 	}
-	s.ModelErr = ""
+	s.ModelErr, s.postApplyWarn = "", ""
 	keep := modelReferences(s.Config, s.DraftConfig)
 	if err := search.RemoveLocalModel(s.ModelsDir(), removed, keep...); err != nil {
 		s.ModelErr = err.Error()
@@ -551,7 +679,7 @@ func (a *Browser) RemoveModelSlot(slot string) {
 	if removed.Filename != "" && (slices.Contains(keep, removed.Filename) || removed.Projector != "" && slices.Contains(keep, removed.Projector)) {
 		s.pendingRemovals = append(s.pendingRemovals, removed)
 	}
-	a.RefreshSearchAssetStatus()
+	a.ApplyLocalSettings()
 	a.refreshSearchCacheInfo()
 }
 
@@ -579,7 +707,54 @@ func (a *Browser) FillSampleModelRepo() {
 	}
 }
 
-func (a *Browser) SetMirror(m search.MirrorMode) { a.Search.setMirror(m) }
+func (a *Browser) SetMirror(m search.MirrorMode) {
+	a.Search.setMirror(m)
+	a.PersistSearchPreferences()
+}
+
+func (a *Browser) SetLocalRerankEnabled(enabled bool) {
+	s := &a.Search
+	s.DraftConfig.RerankEnabled = enabled
+	s.ModelErr, s.postApplyWarn = "", ""
+	a.ApplyLocalSettings()
+}
+
+func (a *Browser) SetLocalAccel(label string) {
+	s := &a.Search
+	s.SetAccelByLabel(label)
+	s.ModelErr, s.postApplyWarn = "", ""
+	a.ApplyLocalSettings()
+}
+
+func (a *Browser) MarkRemoteDirty() {
+	a.Search.remoteDirty = true
+	a.Search.ModelErr = ""
+}
+
+// PersistSearchPreferences immediately saves download preferences without restarting the active model.
+func (a *Browser) PersistSearchPreferences() {
+	s := &a.Search
+	cfg := s.Config
+	cfg.Mirror = s.DraftConfig.Mirror
+	cfg.CustomMirror = s.DraftConfig.CustomMirror
+	cfg.HFToken = s.DraftConfig.HFToken
+	cfg.Normalize()
+	if cfg == s.Config {
+		return
+	}
+	s.Config = cfg
+	if err := a.persistSearchConfig(cfg); err != nil {
+		s.ModelErr = "无法保存搜索设置：" + err.Error()
+	}
+}
+
+// DismissSearchSettings flushes any in-progress text field edits when the settings sheet closes.
+func (a *Browser) DismissSearchSettings() {
+	a.PersistSearchPreferences()
+	if a.Search.remoteDirty {
+		a.ApplyRemoteSettings()
+	}
+}
 
 func (a *Browser) StartCustomDownload() {
 	s := &a.Search
@@ -653,10 +828,22 @@ func (a *Browser) finishModelTransfer(slot string, spec search.LocalModelSpec, e
 	s := &a.Search
 	if err == nil {
 		*localSlot(&s.DraftConfig, slot) = spec
+		s.postApplyWarn = ""
+		status := search.InspectLocalSlot(s.ModelsDir(), slot, spec)
+		switch {
+		case status.IncompatibleReranker():
+			s.postApplyWarn = "该精排模型 GGUF 缺少 llama.cpp 精排模板（tokenizer.chat_template.rerank），无法用于多模态精排；请换用兼容仓库（如 gorse-io/Qwen3-VL-Reranker-2B-GGUF）"
+		case status.MissingProjector():
+			s.postApplyWarn = fmt.Sprintf("%s未配对 mmproj 视觉投影文件，图片检索或精排会失败；请从包含 mmproj 的仓库重新下载，或将主权重与 mmproj .gguf 一并导入", s.DownloadItemLabel(slot))
+		}
+		a.ApplyLocalSettings()
+		if s.ModelErr == "" && s.postApplyWarn != "" {
+			s.ModelErr = s.postApplyWarn
+		}
 	} else if !errors.Is(err, context.Canceled) {
 		s.ModelErr = err.Error()
+		a.RefreshSearchAssetStatus()
 	}
-	a.RefreshSearchAssetStatus()
 	a.refreshSearchCacheInfo()
 }
 
@@ -668,56 +855,93 @@ func (a *Browser) runSearchJob(job func(update func(func()))) {
 	a.Jobs.Go(func() { job(a.Update) })
 }
 
-func (a *Browser) SaveSearchSettings() {
+// ApplyLocalSettings immediately activates and persists local model changes.
+func (a *Browser) ApplyLocalSettings() {
 	s := &a.Search
-	if s.LoadingModel || s.DownloadingAny() || len(s.Uploads) > 0 || a.Ctx.Err() != nil {
+	if a.Ctx.Err() != nil {
+		return
+	}
+	a.RefreshSearchAssetStatus()
+	if s.LoadingModel {
+		s.pendingMode = search.ModeLocal
 		return
 	}
 	cfg := s.DraftConfig
-	cfg.Mode = s.Config.Mode
-	switch s.DialogTab {
-	case SearchTabRemote:
-		cfg.Mode = search.ModeRemote
-	case SearchTabLocal:
-		if cfg.Embed.Filename != "" {
-			cfg.Mode = search.ModeLocal
-		} else if s.Config.Mode == search.ModeRemote {
-			s.ModelErr = "请先导入或下载召回模型"
-			return
+	switch {
+	case s.EmbedStatus.Ready:
+		cfg.Mode = search.ModeLocal
+		if cfg.RerankEnabled && !s.RerankStatus.Ready {
+			// Keep the switch enabled in DraftConfig so the rerank drop plate stays unlocked
+			// until a reranker file is imported or downloaded.
+			cfg.RerankEnabled = false
+		}
+	case s.Config.Mode == search.ModeLocal:
+		cfg.Mode = search.ModeUnconfigured
+		cfg.RerankEnabled = false
+	default:
+		cfg.Mode = s.Config.Mode
+		if cfg.RerankEnabled && !s.RerankStatus.Ready {
+			cfg.RerankEnabled = false
 		}
 	}
-	if cfg.Mode == search.ModeLocal && cfg.Embed.Filename == "" {
-		cfg.Mode = search.ModeUnconfigured
-	}
 	cfg.Normalize()
-	a.RefreshSearchAssetStatus()
 	s.ModelErr = ""
 	switch cfg.Mode {
 	case search.ModeLocal:
-		if !s.EmbedStatus.Ready || (cfg.RerankEnabled && !s.RerankStatus.Ready) {
-			s.ModelErr = "请先导入或下载缺少的模型文件"
-			return
-		}
-		if rt, ok := s.model.(*search.Runtime); ok && !s.DraftLocalEmbedChanged() {
-			if s.DraftLocalRerankOnlyChanged() {
+		if rt, ok := s.model.(*search.Runtime); ok && !localEmbedChanged(s.Config, cfg) {
+			if localRerankChanged(s.Config, cfg) {
 				a.reconfigureSearchRerank(rt, cfg)
 			} else {
 				a.commitSearchConfig(cfg)
 			}
 			return
 		}
-	case search.ModeRemote:
-		if !s.DraftRemoteChanged() {
-			a.commitSearchConfig(cfg)
-			return
-		}
+		a.activateSearchConfig(cfg, true, true)
 	case search.ModeUnconfigured:
-		if !s.HasModel() {
+		if s.HasModel() {
+			a.activateSearchConfig(cfg, true, false)
+		} else {
 			a.commitSearchConfig(cfg)
-			return
 		}
+	default:
+		a.commitSearchConfig(cfg)
+	}
+}
+
+// ApplyRemoteSettings immediately activates and persists external service changes.
+func (a *Browser) ApplyRemoteSettings() {
+	s := &a.Search
+	s.remoteDirty = false
+	if a.Ctx.Err() != nil {
+		return
+	}
+	if s.LoadingModel {
+		s.pendingMode = search.ModeRemote
+		return
+	}
+	cfg := s.DraftConfig
+	cfg.Mode = search.ModeRemote
+	cfg.Normalize()
+	s.ModelErr, s.postApplyWarn = "", ""
+	if s.HasModel() && s.Config.Mode == search.ModeRemote && s.Config.Remote == cfg.Remote {
+		a.commitSearchConfig(cfg)
+		return
 	}
 	a.activateSearchConfig(cfg, true, true)
+}
+
+func (a *Browser) flushPendingSearchApply() {
+	s := &a.Search
+	if s.LoadingModel || s.pendingMode == "" {
+		return
+	}
+	next := s.pendingMode
+	s.pendingMode = ""
+	if next == search.ModeRemote {
+		a.ApplyRemoteSettings()
+	} else {
+		a.ApplyLocalSettings()
+	}
 }
 
 func (a *Browser) reconfigureSearchRerank(rt *search.Runtime, cfg search.Config) {
@@ -730,9 +954,12 @@ func (a *Browser) reconfigureSearchRerank(rt *search.Runtime, cfg search.Config)
 			s.LoadingModel = false
 			if err != nil {
 				s.ModelErr = err.Error()
+				s.postApplyWarn = ""
+				a.flushPendingSearchApply()
 				return
 			}
 			a.commitSearchConfig(cfg)
+			a.flushPendingSearchApply()
 		})
 	})
 }
@@ -754,9 +981,13 @@ func (a *Browser) activateSearchConfig(cfg search.Config, persist, enableIndex b
 	ctx := a.Ctx
 	var cancel context.CancelFunc
 	if cfg.Mode == search.ModeLocal {
-		if !s.EmbedStatus.Ready || (cfg.RerankEnabled && !s.RerankStatus.Ready) {
+		embedOK := search.InspectLocalModel(modelsDir, cfg.Embed).Ready
+		rerankOK := !cfg.RerankEnabled || search.InspectLocalModel(modelsDir, cfg.Rerank).Ready
+		if !embedOK || !rerankOK {
 			s.LoadingModel = false
 			s.ModelErr = "请先导入或下载缺少的模型文件"
+			s.postApplyWarn = ""
+			a.flushPendingSearchApply()
 			return
 		}
 		if _, ok := search.ResolveRuntimeBinary(runtimeDir, cfg.Accel); !ok {
@@ -765,6 +996,8 @@ func (a *Browser) activateSearchConfig(cfg search.Config, persist, enableIndex b
 			if archive == nil || runtimeDir == "" {
 				s.LoadingModel = false
 				s.ModelErr = fmt.Sprintf("当前平台（%s）暂无可用的 llama-server 运行时", target)
+				s.postApplyWarn = ""
+				a.flushPendingSearchApply()
 				return
 			}
 			ctx, cancel = context.WithCancel(a.Ctx)
@@ -784,7 +1017,9 @@ func (a *Browser) activateSearchConfig(cfg search.Config, persist, enableIndex b
 					if !errors.Is(err, context.Canceled) {
 						s.ModelErr = "下载推理运行时失败：" + err.Error()
 					}
+					s.postApplyWarn = ""
 					a.RefreshSearchAssetStatus()
+					a.flushPendingSearchApply()
 				})
 				return
 			}
@@ -805,14 +1040,16 @@ func (a *Browser) activateSearchConfig(cfg search.Config, persist, enableIndex b
 			}
 			if err != nil {
 				s.ModelErr = err.Error()
+				s.postApplyWarn = ""
 				s.DetailsOpen = s.DetailsOpen || persist
+				a.flushPendingSearchApply()
 				return
 			}
 			a.stopSearchIndex()
 			s.stopQuery()
 			s.model = model
 			if model == nil || model.IndexVersion() != activeVersion {
-				s.Index, s.IndexErr, s.Paused = search.IndexStatus{}, "", false
+				s.Index, s.IndexErr, s.Paused, s.IgnoreMemoryWarning = search.IndexStatus{}, "", false, false
 			}
 			if s.Submitted != "" {
 				a.ClearContentSearch()
@@ -827,19 +1064,21 @@ func (a *Browser) activateSearchConfig(cfg search.Config, persist, enableIndex b
 			a.applySearchPressure(s.Pressure)
 			a.refreshSearchIndex(search.IndexOptions{Enable: enableIndex})
 			a.refreshSearchCacheInfo()
+			a.flushPendingSearchApply()
 		})
 	})
 }
 
 func (a *Browser) commitSearchConfig(cfg search.Config) {
 	s := &a.Search
-	s.Config, s.DraftConfig = cfg, cfg
+	s.Config = cfg
+	s.DraftConfig.Mode = cfg.Mode
 	if err := a.persistSearchConfig(cfg); err != nil {
 		s.ModelErr = "无法保存搜索设置：" + err.Error()
 		s.DetailsOpen = true
 		return
 	}
-	keep := modelReferences(cfg)
+	keep := modelReferences(s.Config, s.DraftConfig)
 	var failedRemovals []search.LocalModelSpec
 	for _, removed := range s.pendingRemovals {
 		if err := search.RemoveLocalModel(s.ModelsDir(), removed, keep...); err != nil {
@@ -848,7 +1087,10 @@ func (a *Browser) commitSearchConfig(cfg search.Config) {
 		}
 	}
 	s.pendingRemovals = failedRemovals
-	s.DetailsOpen = s.ModelErr != ""
+	if s.ModelErr == "" && s.postApplyWarn != "" {
+		s.ModelErr = s.postApplyWarn
+	}
+	s.postApplyWarn = ""
 	a.RefreshSearchAssetStatus()
 }
 
@@ -916,7 +1158,10 @@ func (a *Browser) applySearchPressure(level platform.MemoryPressure) {
 	}
 	old := s.Pressure
 	s.Pressure = level
-	if level != platform.MemoryNormal {
+	if level == platform.MemoryNormal || level == platform.MemoryCritical {
+		s.IgnoreMemoryWarning = false
+	}
+	if s.IndexBlockedByMemory() {
 		a.stopSearchIndex()
 	}
 	if level == platform.MemoryCritical && s.queryCancel != nil {
@@ -929,7 +1174,7 @@ func (a *Browser) applySearchPressure(level platform.MemoryPressure) {
 			a.Jobs.Go(func() { trim(a.Ctx) })
 		}
 	}
-	if old != platform.MemoryNormal && level == platform.MemoryNormal {
+	if old != platform.MemoryNormal && level == platform.MemoryNormal && !s.Indexing {
 		a.refreshSearchIndex(search.IndexOptions{})
 	}
 }
@@ -951,7 +1196,7 @@ func (a *Browser) finishSearchScan() {
 	if changed {
 		s.Index = search.IndexStatus{}
 		s.IndexErr, s.QueryErr = "", ""
-		s.Paused = false
+		s.Paused, s.IgnoreMemoryWarning = false, false
 		s.Submitted, s.Phase = "", SearchIdle
 		a.applyBrowseFilters()
 	} else if s.Submitted != "" {
@@ -973,17 +1218,26 @@ func (a *Browser) markSearchOffline() {
 }
 
 func (a *Browser) StartSearchIndex() {
-	a.Search.Paused = false
+	s := &a.Search
+	s.Paused = false
+	if s.Pressure == platform.MemoryWarning {
+		s.IgnoreMemoryWarning = true
+	}
 	a.refreshSearchIndex(search.IndexOptions{Enable: true})
 }
 
 func (a *Browser) PauseSearchIndex() {
 	a.Search.Paused = true
+	a.Search.IgnoreMemoryWarning = false
 	a.stopSearchIndex()
 }
 
 func (a *Browser) RetrySearchIndex() {
-	a.Search.Paused = false
+	s := &a.Search
+	s.Paused = false
+	if s.Pressure == platform.MemoryWarning {
+		s.IgnoreMemoryWarning = true
+	}
 	a.refreshSearchIndex(search.IndexOptions{Retry: true})
 }
 
@@ -1003,20 +1257,36 @@ func (a *Browser) refreshSearchIndex(options search.IndexOptions) {
 		return
 	}
 	a.stopSearchIndex()
-	options.Inspect = s.Paused || s.Pressure != platform.MemoryNormal
+	options.Inspect = s.Paused || s.IndexBlockedByMemory()
 	if options.Inspect && !options.Enable {
 		options.Retry = false
 	}
 	id, model := s.indexEpoch, s.model
 	ctx, cancel := context.WithCancel(a.Ctx)
 	s.indexCancel, s.Indexing, s.IndexErr = cancel, !options.Inspect && (s.Index.Enabled || options.Enable), ""
+	hadPending := false
 	a.Jobs.Go(func() {
 		defer cancel()
 		err := s.service.SyncIndex(ctx, model, options, func(status search.IndexStatus) {
+			doneNow := false
+			if status.Enabled && status.Total > 0 {
+				if status.Ready+status.Failed < status.Total {
+					hadPending = true
+				} else if hadPending && status.Failed == 0 {
+					doneNow = true
+					hadPending = false
+				}
+			}
 			a.Update(func() {
 				if s.indexEpoch == id {
 					s.Index = status
-					s.Indexing = !options.Inspect && status.Enabled
+					s.Indexing = !options.Inspect && status.Enabled && (status.Total == 0 || status.Ready+status.Failed < status.Total)
+					if status.Enabled && status.Total > 0 && status.Ready+status.Failed >= status.Total {
+						s.IgnoreMemoryWarning = false
+					}
+					if doneNow {
+						s.IndexCompletedSeq++
+					}
 				}
 			})
 		})
@@ -1025,6 +1295,9 @@ func (a *Browser) refreshSearchIndex(options search.IndexOptions) {
 				return
 			}
 			s.indexCancel, s.Indexing = nil, false
+			if err == nil && s.Index.Total > 0 && s.Index.Ready+s.Index.Failed >= s.Index.Total {
+				s.IgnoreMemoryWarning = false
+			}
 			if errors.Is(err, server.ErrPhotoSourceUnavailable) {
 				a.markSearchOffline()
 			} else if err != nil && !errors.Is(err, context.Canceled) {
@@ -1051,6 +1324,8 @@ func (a *Browser) SearchDraftChanged() {
 		a.Search.Submitted, a.Search.Phase, a.Search.QueryErr = "", SearchIdle, ""
 		a.ClearSelection()
 		a.applyBrowseFilters()
+	} else if a.Search.Submitted == "" {
+		a.Search.QueryErr = ""
 	}
 }
 
@@ -1064,6 +1339,7 @@ func (a *Browser) SubmitContentSearch() {
 		return
 	}
 	if !s.CanSearch() {
+		s.QueryErr = a.cantSearchReason()
 		return
 	}
 	query, err := search.ValidateQuery(s.Draft)
@@ -1073,6 +1349,39 @@ func (a *Browser) SubmitContentSearch() {
 	}
 	s.Submitted = query
 	a.searchWithFilters(false)
+}
+
+func (a *Browser) cantSearchReason() string {
+	s := &a.Search
+	switch {
+	case s.LoadingModel:
+		return "模型正在加载中，请稍候"
+	case s.scanning:
+		return "正在扫描照片，请稍候"
+	case s.Offline:
+		return "照片来源已断开，无法搜索"
+	case s.Pressure == platform.MemoryCritical:
+		return "系统内存不足，搜索已暂停"
+	case s.Index.Ready <= 0:
+		switch a.ModelIndexPhase() {
+		case ModelIndexPausedMemory:
+			return "系统内存紧张，建库已自动暂停，暂无可搜索引"
+		case ModelIndexRunning:
+			return "正在建立首批照片索引，请稍候"
+		case ModelIndexPausedUser:
+			return "内容索引已暂停，请先继续建库"
+		case ModelIndexUnindexed:
+			return "当前目录尚未建立内容索引"
+		case ModelIndexError:
+			return "内容索引中断，请先重试建库"
+		case ModelIndexCompleteWithFailed:
+			return "照片均索引失败，请先重试建库"
+		default:
+			return "当前暂无可搜索的照片索引"
+		}
+	default:
+		return ""
+	}
 }
 
 func (a *Browser) CancelContentSearch() {

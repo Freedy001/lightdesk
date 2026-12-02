@@ -98,11 +98,11 @@ func SearchDialog(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette)
 	}
 	bodyH := float32(452)
 	if winH > 0 {
-		bodyH = max(240, min(460, winH-196))
+		bodyH = max(240, min(460, winH-150))
 	}
 
 	const gutter = float32(14)
-	glassDialogPadded(c, &s.DetailsOpen, dlgW, 20, 24-gutter, 18, 24, "设置", p, nil, func() {
+	glassDialogPadded(c, &s.DetailsOpen, dlgW, 20, 24-gutter, 18, 24, "设置", p, a.DismissSearchSettings, func() {
 		sheet := ui.Column(c.Key("settings-sheet")).FillWidth().Gap(14)
 		lastTab := ui.Local(sheet, "last-tab", func() int { return s.DialogTab })
 		tabDir := ui.Local(sheet, "tab-dir", func() float32 { return 1 })
@@ -119,7 +119,7 @@ func SearchDialog(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette)
 		dir := *tabDir
 
 		sheet.Children(func() {
-			// Sheet Header: Title + Underline Tabs + Close Button
+			// Sheet Header: Title + Underline Tabs
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(14).Padding(0, gutter, 2, 0).Children(func() {
 				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 					ui.Text(c, "设置").FontSize(16.5).FontWeight(650).TextColor(st.textPrimary).SingleLine()
@@ -128,17 +128,6 @@ func SearchDialog(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette)
 				})
 
 				sheetUnderlineTabs(a, c, st)
-
-				closeBtn := ui.ButtonBase(c).Size(28, 28).Radius(14).Center().Shrink(0).
-					Cursor(ui.CursorPointer).Label("关闭弹窗").Tooltip("关闭 (Esc)").
-					OnClick(func() { s.DetailsOpen = false })
-				bg := ui.Transparent
-				if closeBtn.Hovered() {
-					bg = st.hoverBg
-				}
-				closeBtn.Background(bg).Transition(theme.ColorEase).Children(func() {
-					ui.Icon(c, icons.Close).FontSize(14).TextColor(st.textMuted)
-				})
 			})
 
 			ui.Box(c).FillWidth().Height(1).Margin(0, gutter, 0, 0).Background(st.divider)
@@ -184,8 +173,12 @@ func SearchDialog(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette)
 						})
 				})
 
-			// Footer
-			settingsSheetFooter(a, c, st, gutter)
+			if s.ModelErr != "" {
+				ui.Row(c.Key("model-err")).FillWidth().Margin(0, gutter, 0, 0).Padding(8, 12).Radius(9).Background(st.dangerSoft).
+					Transition(theme.PillMotion).Children(func() {
+					ui.Text(c, s.ModelErr).FontSize(11.5).FontWeight(550).TextColor(st.danger)
+				})
+			}
 		})
 	})
 }
@@ -203,6 +196,9 @@ func sheetUnderlineTabs(a *state.Browser, c *ui.Context, st sheetStyle) {
 	tabs := ui.TabsBase(c, &s.DialogTab, len(items))
 	tabs.List.AlignItems(ui.Center).Gap(16).Shrink(0).Label("设置分类").
 		OnChange(func() {
+			if s.RemoteDirty() {
+				a.ApplyRemoteSettings()
+			}
 			s.ModelErr = ""
 			a.RefreshSearchAssetStatus()
 		}).Children(func() {
@@ -260,6 +256,8 @@ func embedModelColumn(a *state.Browser, c *ui.Context, st sheetStyle) {
 		stateLabel, stateCol = "导入中…", st.cobalt
 	case dl.Active:
 		stateLabel, stateCol = fmt.Sprintf("下载中 %d%%", int(dl.Fraction()*100)), st.violet
+	case status.MissingProjector():
+		stateLabel, stateCol = "缺少投影", st.amber
 	case status.Ready:
 		stateLabel, stateCol = "已就绪", st.emerald
 	}
@@ -269,7 +267,11 @@ func embedModelColumn(a *state.Browser, c *ui.Context, st sheetStyle) {
 			ui.Text(c, "召回模型").FontSize(13.5).FontWeight(650).TextColor(st.textPrimary).SingleLine()
 			ui.Text(c, "必选").FontSize(11).TextColor(st.textMuted).SingleLine()
 			ui.Box(c).Grow(1)
-			ui.Text(c, stateLabel).FontSize(11.5).FontWeight(550).TextColor(stateCol).SingleLine()
+			if s.Config.Mode == search.ModeRemote && status.Ready && !uploading && !dl.Active {
+				textActionBtn(c, "切换使用本地", "切换使用本地模型", st.cobalt, s.LoadingModel, a.ApplyLocalSettings)
+			} else {
+				ui.Text(c, stateLabel).FontSize(11.5).FontWeight(550).TextColor(stateCol).SingleLine()
+			}
 		})
 		modelDropPlate(a, c, st, search.SlotEmbed, true, status, dl, uploading,
 			"拖入或点击上传召回模型", "支持 .gguf 权重文件")
@@ -294,8 +296,7 @@ func rerankModelColumn(a *state.Browser, c *ui.Context, st sheetStyle) {
 			}
 			ui.Text(c, swLabel).FontSize(11.5).TextColor(st.textMuted).SingleLine()
 			ui.Switch(c, &s.DraftConfig.RerankEnabled).Label("启用二次精排").OnChange(func() {
-				s.ModelErr = ""
-				a.RefreshSearchAssetStatus()
+				a.SetLocalRerankEnabled(s.DraftConfig.RerankEnabled)
 			})
 		})
 
@@ -336,7 +337,7 @@ func modelDropPlate(
 		plateLabel = "精排模型上传区"
 	}
 
-	plate := ui.Box(c.Key("plate-"+slot)).FillWidth().Height(152).Radius(12).Padding(14).
+	plate := ui.Box(c.Key("plate-" + slot)).FillWidth().Height(152).Radius(12).Padding(14).
 		Label(plateLabel).Transition(theme.ColorEase)
 
 	if enabled && !isTransferring {
@@ -430,11 +431,21 @@ func modelDropPlate(
 			})
 
 		case status.Ready:
+			badgeCol := st.emerald
+			badgeText := "已校验可用"
+			switch {
+			case status.IncompatibleReranker():
+				badgeCol = st.amber
+				badgeText = "缺少精排模板"
+			case status.MissingProjector():
+				badgeCol = st.amber
+				badgeText = "缺少视觉投影"
+			}
 			ui.Column(c).Fill().Justify(ui.SpaceBetween).Children(func() {
 				ui.Column(c).FillWidth().Gap(5).Children(func() {
 					ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-						ui.Box(c).Size(6.5, 6.5).Radius(999).Background(st.emerald).Shrink(0)
-						ui.Text(c, "已校验可用").FontSize(11.5).FontWeight(550).TextColor(st.emerald).SingleLine()
+						ui.Box(c).Size(6.5, 6.5).Radius(999).Background(badgeCol).Shrink(0)
+						ui.Text(c, badgeText).FontSize(11.5).FontWeight(550).TextColor(badgeCol).SingleLine()
 						ui.Box(c).Grow(1)
 						if status.SizeBytes > 0 {
 							ui.Text(c, format.Bytes(status.SizeBytes)).FontSize(11.5).TextColor(st.textMuted).SingleLine()
@@ -442,11 +453,25 @@ func modelDropPlate(
 					})
 					ui.Text(c, status.Filename).FontSize(12.5).FontWeight(650).TextColor(st.textPrimary).
 						SingleLine().TruncateMiddle().Tooltip(status.Filename)
-					if status.Projector != "" {
+					switch {
+					case status.IncompatibleReranker():
+						tip := "该 GGUF 缺少 llama.cpp 多模态精排所需的 tokenizer.chat_template.rerank 元数据，请换用兼容仓库（如 gorse-io/Qwen3-VL-Reranker-2B-GGUF）。"
+						ui.Text(c, "GGUF 缺少精排模板，请换用兼容仓库").FontSize(10.5).TextColor(st.amber).
+							SingleLine().TruncateMiddle().Tooltip(tip)
+					case status.Projector != "":
 						ui.Text(c, "视觉投影："+status.Projector).FontSize(10.5).TextColor(st.textMuted).
 							SingleLine().TruncateMiddle().Tooltip(status.Projector)
+					default:
+						tip := "未找到配套的 mmproj 视觉投影文件，图片检索或精排会报错。请重新下载含 mmproj 的仓库，或将主权重与 mmproj .gguf 一并导入。"
+						ui.Text(c, "未配对 mmproj，多模态看图/精排将不可用").FontSize(10.5).TextColor(st.amber).
+							SingleLine().TruncateMiddle().Tooltip(tip)
 					}
 				})
+
+				if slot == search.SlotEmbed && s.Config.Mode == search.ModeLocal &&
+					status.Filename == s.Config.Embed.Filename && status.Projector == s.Config.Embed.Projector {
+					localIndexSummary(a, c, st)
+				}
 
 				ui.Column(c).FillWidth().Gap(8).Children(func() {
 					ui.Box(c).FillWidth().Height(1).Background(st.divider)
@@ -473,7 +498,7 @@ func modelDropPlate(
 					OnClick(func() { a.PickModelFile(slot) })
 				uploadZone.Children(func() {
 					ui.Column(c).AlignItems(ui.Center).Gap(6).Children(func() {
-						ui.Icon(c, icons.Upload).FontSize(19).TextColor(st.textSecondary)
+						icons.Logo(c, 28)
 						ui.Column(c).AlignItems(ui.Center).Gap(2).Children(func() {
 							ui.Text(c, emptyTitle).FontSize(12.5).FontWeight(550).TextColor(st.textPrimary).SingleLine()
 							ui.Text(c, emptySub).FontSize(11).TextColor(st.textMuted).SingleLine()
@@ -486,6 +511,48 @@ func modelDropPlate(
 				})
 			})
 		}
+	})
+}
+
+func localIndexSummary(a *state.Browser, c *ui.Context, st sheetStyle) {
+	s := &a.Search
+	phase := a.ModelIndexPhase()
+	if phase == state.ModelIndexNone {
+		return
+	}
+
+	progress := s.ModelIndexProgressText()
+	status, accent := "", st.textMuted
+	switch phase {
+	case state.ModelIndexRunning:
+		status, accent = "建库中", st.cobalt
+		if s.Index.Total > 0 {
+			status = fmt.Sprintf("建库中 %d%%", int(s.ModelIndexFraction()*100))
+		}
+	case state.ModelIndexComplete:
+		status, accent = "已完成 100%", st.emerald
+	case state.ModelIndexPausedMemory, state.ModelIndexPausedUser, state.ModelIndexOffline, state.ModelIndexCompleteWithFailed:
+		accent = st.amber
+	case state.ModelIndexError:
+		accent = st.danger
+	}
+	tip := progress
+	if note := s.ModelIndexDetailNote(); note != "" {
+		tip += "\n" + note
+	}
+
+	ui.Column(c).FillWidth().Gap(2).Label("照片索引详情").Children(func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+			ui.Text(c, "照片索引").FontSize(11.5).FontWeight(550).TextColor(st.textSecondary).Grow(1).SingleLine()
+			if status != "" {
+				ui.Text(c, status).FontSize(10.5).FontWeight(550).TextColor(accent).SingleLine()
+			}
+		})
+		progressColor := st.textMuted
+		if status == "" {
+			progressColor = accent
+		}
+		ui.Text(c, progress).FontSize(10.5).TextColor(progressColor).SingleLine().TruncateMiddle().Tooltip(tip)
 	})
 }
 
@@ -647,7 +714,11 @@ func unifiedDownloadPanel(a *state.Browser, c *ui.Context, st sheetStyle) {
 									Grow(1).MinWidth(0).Height(32).Padding(0, 10).Radius(8).
 									Background(st.canvas).Border(1, st.borderStrong).
 									Placeholder("输入以 hf_ 开头的 Access Token").Label("Hugging Face Token").
-									OnChange(func() { s.HFTokenErr = "" })
+									OnChange(func() {
+										s.HFTokenErr = ""
+										a.PersistSearchPreferences()
+									}).
+									OnSubmit(a.PersistSearchPreferences)
 								if !s.HFTokenVisible {
 									tokenInput.Password()
 								}
@@ -673,7 +744,9 @@ func unifiedDownloadPanel(a *state.Browser, c *ui.Context, st sheetStyle) {
 						ui.TextInput(c.Key("custom-mirror"), &s.DraftConfig.CustomMirror).
 							FillWidth().Height(32).Padding(0, 10).Radius(8).
 							Background(st.surface).Border(1, st.borderStrong).
-							Placeholder("https://mirror.example.com/models").Label("镜像根地址")
+							Placeholder("https://mirror.example.com/models").Label("镜像根地址").
+							OnChange(a.PersistSearchPreferences).
+							OnSubmit(a.PersistSearchPreferences)
 					})
 				}
 
@@ -720,9 +793,6 @@ func downloadTargetPill(a *state.Browser, c *ui.Context, st sheetStyle, slot, la
 		Label("下载到" + label).AccessSelected(active).
 		OnClick(func() {
 			a.SetDownloadTarget(slot)
-			if slot == search.SlotRerank && !s.DraftConfig.RerankEnabled {
-				s.DraftConfig.RerankEnabled = true
-			}
 		})
 	bg := ui.Transparent
 	if !active && btn.Hovered() {
@@ -761,8 +831,7 @@ func runtimeAndCacheStrip(a *state.Browser, c *ui.Context, st sheetStyle) {
 			ui.Text(c, "硬件加速").FontSize(12).TextColor(st.textSecondary).SingleLine()
 			ui.Select(c, &accelLabel, state.AccelOptions()).Width(104).
 				Border(1, st.borderStrong).Label("硬件加速").OnChange(func() {
-				s.SetAccelByLabel(accelLabel)
-				a.RefreshSearchAssetStatus()
+				a.SetLocalAccel(accelLabel)
 			})
 		})
 		ui.Box(c).Grow(1)
@@ -787,24 +856,38 @@ func remoteServiceTab(a *state.Browser, c *ui.Context, st sheetStyle) {
 					ui.Text(c, fmt.Sprintf("%d 维", s.RemoteDims)).FontSize(11).FontWeight(600).TextColor(st.emerald).SingleLine()
 				}
 			})
-			ui.TextInput(c.Key("remote-url"), &r.BaseURL).FillWidth().Height(34).Padding(0, 10).Radius(8).
+			urlInput := ui.TextInput(c.Key("remote-url"), &r.BaseURL).FillWidth().Height(34).Padding(0, 10).Radius(8).
 				Background(st.surface).Border(1, st.borderStrong).
 				Placeholder("http://127.0.0.1:11434/v1").Label("外部服务地址").
-				OnChange(func() { s.ModelErr = "" })
+				OnChange(a.MarkRemoteDirty).
+				OnSubmit(a.ApplyRemoteSettings)
+			if urlInput.FocusLeft() && s.RemoteDirty() {
+				a.ApplyRemoteSettings()
+			}
 		})
 
 		ui.Row(c).FillWidth().Gap(10).Children(func() {
 			ui.Column(c).Grow(1).MinWidth(0).Gap(5).Children(func() {
 				ui.Text(c, "召回模型名").FontSize(12).FontWeight(550).TextColor(st.textSecondary).SingleLine()
-				ui.TextInput(c.Key("remote-embed"), &r.EmbedModel).FillWidth().Height(34).Padding(0, 10).Radius(8).
+				embedInput := ui.TextInput(c.Key("remote-embed"), &r.EmbedModel).FillWidth().Height(34).Padding(0, 10).Radius(8).
 					Background(st.surface).Border(1, st.borderStrong).
-					Placeholder("qwen3-vl-embedding:2b").Label("召回模型名")
+					Placeholder("qwen3-vl-embedding:2b").Label("召回模型名").
+					OnChange(a.MarkRemoteDirty).
+					OnSubmit(a.ApplyRemoteSettings)
+				if embedInput.FocusLeft() && s.RemoteDirty() {
+					a.ApplyRemoteSettings()
+				}
 			})
 			ui.Column(c).Grow(1).MinWidth(0).Gap(5).Children(func() {
 				ui.Text(c, "API Key（本机可留空）").FontSize(12).FontWeight(550).TextColor(st.textSecondary).SingleLine()
-				ui.TextInput(c.Key("remote-key"), &r.APIKey).FillWidth().Height(34).Padding(0, 10).Radius(8).Password().
+				keyInput := ui.TextInput(c.Key("remote-key"), &r.APIKey).FillWidth().Height(34).Padding(0, 10).Radius(8).Password().
 					Background(st.surface).Border(1, st.borderStrong).
-					Placeholder("sk-…").Label("外部服务 API Key")
+					Placeholder("sk-…").Label("外部服务 API Key").
+					OnChange(a.MarkRemoteDirty).
+					OnSubmit(a.ApplyRemoteSettings)
+				if keyInput.FocusLeft() && s.RemoteDirty() {
+					a.ApplyRemoteSettings()
+				}
 			})
 		})
 
@@ -835,21 +918,31 @@ func remoteServiceTab(a *state.Browser, c *ui.Context, st sheetStyle) {
 				ui.Text(c, "启用外部精排接口（可选）").FontSize(12.5).FontWeight(600).TextColor(st.textPrimary).SingleLine()
 				ui.Text(c, "兼容 /v1/rerank 格式；关闭则直接按向量相似度排序").FontSize(11.5).TextColor(st.textMuted).SingleLine().TruncateMiddle()
 			})
-			ui.Switch(c, &r.RerankEnabled).Label("启用外部精排接口")
+			ui.Switch(c, &r.RerankEnabled).Label("启用外部精排接口").OnChange(a.ApplyRemoteSettings)
 		})
 		if r.RerankEnabled {
 			ui.Row(c.Key("remote-rerank-fields")).FillWidth().Gap(10).Transition(theme.CollapseMotion).Children(func() {
 				ui.Column(c).Grow(1).MinWidth(0).Gap(5).Children(func() {
 					ui.Text(c, "精排地址（留空复用上方地址）").FontSize(12).FontWeight(550).TextColor(st.textSecondary).SingleLine()
-					ui.TextInput(c.Key("remote-rr-url"), &r.RerankURL).FillWidth().Height(34).Padding(0, 10).Radius(8).
+					rrURLInput := ui.TextInput(c.Key("remote-rr-url"), &r.RerankURL).FillWidth().Height(34).Padding(0, 10).Radius(8).
 						Background(st.surface).Border(1, st.borderStrong).
-						Placeholder("http://192.168.1.50:8081/v1/rerank").Label("外部精排地址")
+						Placeholder("http://192.168.1.50:8081/v1/rerank").Label("外部精排地址").
+						OnChange(a.MarkRemoteDirty).
+						OnSubmit(a.ApplyRemoteSettings)
+					if rrURLInput.FocusLeft() && s.RemoteDirty() {
+						a.ApplyRemoteSettings()
+					}
 				})
 				ui.Column(c).Grow(1).MinWidth(0).Gap(5).Children(func() {
 					ui.Text(c, "精排模型名").FontSize(12).FontWeight(550).TextColor(st.textSecondary).SingleLine()
-					ui.TextInput(c.Key("remote-rr-model"), &r.RerankModel).FillWidth().Height(34).Padding(0, 10).Radius(8).
+					rrModelInput := ui.TextInput(c.Key("remote-rr-model"), &r.RerankModel).FillWidth().Height(34).Padding(0, 10).Radius(8).
 						Background(st.surface).Border(1, st.borderStrong).
-						Placeholder("qwen3-vl-reranker:2b").Label("外部精排模型名")
+						Placeholder("qwen3-vl-reranker:2b").Label("外部精排模型名").
+						OnChange(a.MarkRemoteDirty).
+						OnSubmit(a.ApplyRemoteSettings)
+					if rrModelInput.FocusLeft() && s.RemoteDirty() {
+						a.ApplyRemoteSettings()
+					}
 				})
 			})
 		}
@@ -890,53 +983,6 @@ func envRow(c *ui.Context, st sheetStyle, title, sub, status string, statusCol u
 		ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
 			ui.Box(c).Size(6.5, 6.5).Radius(999).Background(statusCol)
 			ui.Text(c, status).FontSize(12).FontWeight(550).TextColor(statusCol).SingleLine()
-		})
-	})
-}
-
-func settingsSheetFooter(a *state.Browser, c *ui.Context, st sheetStyle, gutter float32) {
-	s := &a.Search
-	ui.Column(c).FillWidth().Gap(10).Padding(0, gutter, 0, 0).Children(func() {
-		if s.ModelErr != "" {
-			ui.Row(c.Key("model-err")).FillWidth().Padding(8, 12).Radius(9).Background(st.dangerSoft).
-				Transition(theme.PillMotion).Children(func() {
-				ui.Text(c, s.ModelErr).FontSize(11.5).FontWeight(550).TextColor(st.danger)
-			})
-		}
-
-		ui.Box(c).FillWidth().Height(1).Background(st.divider)
-
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Padding(2, 0, 0, 0).Children(func() {
-			ui.Text(c, "模型由应用统一托管，无需手动管理存储目录").
-				FontSize(12).TextColor(st.textMuted).Grow(1).MinWidth(0).SingleLine().TruncateMiddle()
-
-			cancelBtn := ui.ButtonBase(c).Height(32).Padding(0, 16).Radius(999).Center().
-				Cursor(ui.CursorPointer).Label("取消").
-				OnClick(func() { s.DetailsOpen = false })
-			cancelBg := ui.Transparent
-			if cancelBtn.Hovered() {
-				cancelBg = st.hoverBg
-			}
-			cancelBtn.Background(cancelBg).Border(1, st.borderStrong).Transition(theme.ColorEase).Children(func() {
-				ui.Text(c, "取消").FontSize(12.5).FontWeight(500).TextColor(st.textSecondary).SingleLine()
-			})
-
-			actionLabel := s.DraftActionLabel()
-			disabled := s.LoadingModel || s.DownloadingAny() || len(s.Uploads) > 0
-			saveBtn := ui.ButtonBase(c).Height(32).Padding(0, 18).Radius(999).Center().
-				Cursor(ui.CursorPointer).Disabled(disabled).Label(actionLabel).
-				OnClick(a.SaveSearchSettings)
-			saveBg := st.cobalt
-			saveFg := ui.Hex("#FFFFFF")
-			if disabled {
-				saveBg = st.surfaceMuted
-				saveFg = st.textFaint
-			} else if saveBtn.Hovered() {
-				saveBg = st.cobaltHover
-			}
-			saveBtn.Background(saveBg).Transition(theme.ColorEase).Children(func() {
-				ui.Text(c, actionLabel).FontSize(12.5).FontWeight(600).TextColor(saveFg).SingleLine()
-			})
 		})
 	})
 }

@@ -33,15 +33,16 @@ const (
 )
 
 type runtimeConfig struct {
-	ServerPath         string
-	Accel              AccelMode
-	Dimensions         int
-	EmbedSide          int
-	RerankSide         int
-	Embedding          modelFiles
-	Reranker           *modelFiles
-	RerankEnabled      bool
-	RerankTemplateFile string
+	ServerPath            string
+	Accel                 AccelMode
+	Dimensions            int
+	EmbedSide             int
+	RerankSide            int
+	Embedding             modelFiles
+	Reranker              *modelFiles
+	RerankEnabled         bool
+	RerankTemplateFile    string
+	RerankMissingTemplate bool
 }
 
 type Runtime struct {
@@ -88,6 +89,9 @@ func newRuntime(cfg runtimeConfig) *Runtime {
 	if cfg.Accel == "" {
 		cfg.Accel = AccelAuto
 	}
+	if cfg.Reranker != nil {
+		cfg.RerankMissingTemplate = ggufMissingRerankTemplate(cfg.Reranker.Weights.Path)
+	}
 	rt := &Runtime{
 		cfg:     cfg,
 		version: computeIndexVersion(cfg.Embedding, cfg.Dimensions, cfg.EmbedSide),
@@ -111,12 +115,14 @@ func (r *Runtime) SupportsRerank() bool { return r.rerankOn.Load() }
 func (r *Runtime) ReconfigureRerank(ctx context.Context, runtimeRoot, modelsDir string, enabled bool, spec LocalModelSpec) error {
 	var files *modelFiles
 	var templateFile string
+	var missingTemplate bool
 	if enabled {
 		pair, err := verifyLocalModel(ctx, modelsDir, spec)
 		if err != nil {
 			return fmt.Errorf("加载精排模型失败：%w", err)
 		}
 		files = &pair
+		missingTemplate = ggufMissingRerankTemplate(pair.Weights.Path)
 		templateFile, err = ensureRerankTemplateFile(runtimeRoot)
 		if err != nil {
 			return fmt.Errorf("保存精排模板失败：%w", err)
@@ -133,7 +139,7 @@ func (r *Runtime) ReconfigureRerank(ctx context.Context, runtimeRoot, modelsDir 
 		return errors.New("本地推理运行时已关闭")
 	}
 	stopProcess(&r.rerank)
-	r.cfg.Reranker, r.cfg.RerankEnabled, r.cfg.RerankTemplateFile = files, enabled, templateFile
+	r.cfg.Reranker, r.cfg.RerankEnabled, r.cfg.RerankTemplateFile, r.cfg.RerankMissingTemplate = files, enabled, templateFile, missingTemplate
 	r.rerankOn.Store(enabled)
 	return nil
 }
@@ -242,6 +248,12 @@ func (r *Runtime) invoke(ctx context.Context, reranker bool, endpoint string, bo
 	if reranker {
 		if !r.cfg.RerankEnabled || r.cfg.Reranker == nil {
 			return errors.New("当前未启用精排模型")
+		}
+		if r.cfg.Reranker.Projector.Path == "" {
+			return errors.New("精排模型缺少 mmproj 视觉投影文件，请在设置中重新下载含 mmproj 的模型或与主权重一并导入")
+		}
+		if r.cfg.RerankMissingTemplate {
+			return errors.New("精排模型 GGUF 缺少 llama.cpp 精排模板（tokenizer.chat_template.rerank），请换用兼容多模态精排的仓库（如 gorse-io/Qwen3-VL-Reranker-2B-GGUF）")
 		}
 		slot, other, files = &r.rerank, &r.embed, *r.cfg.Reranker
 		templateFile = r.cfg.RerankTemplateFile
@@ -487,6 +499,13 @@ func (p *modelProcess) request(ctx context.Context, client *http.Client, endpoin
 			Error struct{ Message string } `json:"error"`
 		}
 		_ = json.NewDecoder(limited).Decode(&failure)
+		msgLower := strings.ToLower(failure.Error.Message)
+		if strings.Contains(msgLower, "--mmproj") {
+			return errors.New("本地模型缺少 mmproj 视觉投影文件，请在设置中重新下载含 mmproj 的模型或与主权重一并导入")
+		}
+		if strings.Contains(msgLower, "rerank chat template") {
+			return errors.New("精排模型 GGUF 缺少 llama.cpp 精排模板（tokenizer.chat_template.rerank），请换用兼容多模态精排的仓库（如 gorse-io/Qwen3-VL-Reranker-2B-GGUF）")
+		}
 		return fmt.Errorf("本地模型 HTTP %d %s", response.StatusCode, failure.Error.Message)
 	}
 	if output == nil {

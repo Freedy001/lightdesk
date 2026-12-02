@@ -9,7 +9,9 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"io"
 	"math"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -173,6 +175,52 @@ func TestContentSearchStagesAndScope(t *testing.T) {
 		if !slices.ContainsFunc(req.Eligible, func(p server.Photo) bool { return p.ID == hit.ID }) {
 			t.Fatalf("result outside eligible scope: %s", hit.Name)
 		}
+	}
+}
+
+func TestLocalSearchRerankPreservesCallerDeadline(t *testing.T) {
+	lib, service, _ := photosFixture(t, 8)
+	scope, photos := lib.SearchSnapshot()
+	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+
+	model := newRuntime(runtimeConfig{
+		Reranker:      &modelFiles{Projector: artifact{Path: "fixture.gguf"}},
+		RerankEnabled: true,
+	})
+	done := make(chan struct{})
+	model.rerank = &modelProcess{addr: "http://mock.local", done: done}
+	defer func() {
+		close(done)
+		model.Close()
+	}()
+	model.client.Transport = handlerTransport{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got, _ := r.Context().Deadline()
+		if !got.Equal(deadline) {
+			t.Errorf("rerank request deadline = %v, want caller deadline %v", got, deadline)
+		}
+		_, _ = io.WriteString(w, `{"results":[
+			{"index":0,"relevance_score":0.1},
+			{"index":1,"relevance_score":0.2},
+			{"index":2,"relevance_score":0.3},
+			{"index":3,"relevance_score":0.4}
+		]}`)
+	})}
+
+	var progress []int
+	var final Update
+	req := Request{Source: scope, Query: "照片", Candidates: photos}
+	if err := service.Search(ctx, model, req, func(event Update) {
+		final = event
+		if event.Stage == Scoring {
+			progress = append(progress, event.Done)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(progress, []int{4, 8}) || final.Stage != Ranked || len(final.Photos) != 8 {
+		t.Fatalf("rerank progress = %v, final stage = %v, ranked photos = %d", progress, final.Stage, len(final.Photos))
 	}
 }
 

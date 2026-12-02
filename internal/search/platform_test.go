@@ -68,7 +68,9 @@ func TestImportLocalModel(t *testing.T) {
 		{name: "standalone GGUF", weights: "weights.gguf"},
 		{name: "standalone BIN", weights: "weights.bin"},
 		{name: "discover sibling", weights: "weights.gguf", projector: "MMPROJ-Weights.GGUF"},
+		{name: "discover infix sibling", weights: "Qwen3-VL-Reranker-2B.IQ4_XS.gguf", projector: "Qwen3-VL-Reranker-2B.mmproj-f16.gguf"},
 		{name: "explicit pair", weights: "weights.gguf", projector: "mmproj-weights.gguf", selectBoth: true},
+		{name: "explicit infix pair", weights: "Qwen3-VL-Reranker-2B.IQ4_XS.gguf", projector: "Qwen3-VL-Reranker-2B.mmproj-f16.gguf", selectBoth: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			models, source := t.TempDir(), t.TempDir()
@@ -85,7 +87,7 @@ func TestImportLocalModel(t *testing.T) {
 				t.Fatalf("import = %+v, %v", spec, err)
 			}
 			status := InspectLocalModel(models, spec)
-			if !status.Ready || status.SizeBytes != spec.SizeBytes {
+			if !status.Ready || status.SizeBytes != spec.SizeBytes || status.MissingProjector() != (tc.projector == "") {
 				t.Fatalf("installed status = %+v; spec = %+v", status, spec)
 			}
 			receipts := readVerifiedReceipts(models)
@@ -101,6 +103,13 @@ func TestImportLocalModel(t *testing.T) {
 			}
 		})
 	}
+	t.Run("rejects projector only", func(t *testing.T) {
+		models, source := t.TempDir(), t.TempDir()
+		proj := writeModelFixture(t, source, "Qwen3-VL-Reranker-2B.mmproj-f16.gguf", "projector")
+		if _, err := ImportLocalModel(t.Context(), models, SlotRerank, []string{proj}); err == nil || !strings.Contains(err.Error(), "mmproj") {
+			t.Fatalf("expected mmproj-only error, got %v", err)
+		}
+	})
 }
 
 func TestImportedModelsShareOnlyIdenticalFiles(t *testing.T) {
@@ -206,24 +215,212 @@ type searchMirrorFixture struct {
 }
 
 func TestDownloadCustomModelExplicitFileAndMissingToken(t *testing.T) {
-	requests := 0
+	var fileRequests int
 	client := &http.Client{Transport: handlerTransport{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests++
-		if got := r.URL.String(); got != "https://hf-mirror.com/owner/repo/resolve/main/nested/model%20one.gguf" {
-			t.Fatalf("unexpected file URL %s", got)
+		switch r.URL.String() {
+		case "https://hf-mirror.com/api/models/owner/repo/tree/main?recursive=true":
+			// Mirrors without a tree API still allow explicit single-file downloads.
+			w.WriteHeader(http.StatusNotFound)
+		case "https://hf-mirror.com/owner/repo/resolve/main/nested/model%20one.gguf":
+			fileRequests++
+			io.WriteString(w, "weight")
+		default:
+			t.Fatalf("unexpected file URL %s", r.URL.String())
 		}
-		io.WriteString(w, "weight")
 	})}}
 	dir := t.TempDir()
-	if _, err := DownloadCustomModel(t.Context(), client, dir, SlotEmbed, "owner/repo", MirrorHuggingFace, "", " ", nil); err == nil || err.Error() != HFTokenRequiredMessage || requests != 0 {
-		t.Fatalf("missing token: requests=%d err=%v", requests, err)
+	if _, err := DownloadCustomModel(t.Context(), client, dir, SlotEmbed, "owner/repo", MirrorHuggingFace, "", " ", nil); err == nil || err.Error() != HFTokenRequiredMessage || fileRequests != 0 {
+		t.Fatalf("missing token: requests=%d err=%v", fileRequests, err)
 	}
-	if _, err := DownloadCustomModel(t.Context(), client, dir, SlotEmbed, " ", MirrorModelScope, "", "", nil); err == nil || requests != 0 {
-		t.Fatalf("empty model: requests=%d err=%v", requests, err)
+	if _, err := DownloadCustomModel(t.Context(), client, dir, SlotEmbed, " ", MirrorModelScope, "", "", nil); err == nil || fileRequests != 0 {
+		t.Fatalf("empty model: requests=%d err=%v", fileRequests, err)
 	}
 	spec, err := DownloadCustomModel(t.Context(), client, dir, SlotRerank, "owner/repo/nested/model one.gguf", MirrorHFMirror, "", "", nil)
-	if err != nil || requests != 1 || spec.Filename != "model one.gguf" || spec.Projector != "" {
-		t.Fatalf("explicit file: requests=%d spec=%+v err=%v", requests, spec, err)
+	if err != nil || fileRequests != 1 || spec.Filename != "model one.gguf" || spec.Projector != "" {
+		t.Fatalf("explicit file: requests=%d spec=%+v err=%v", fileRequests, spec, err)
+	}
+}
+
+func TestDownloadCustomModelInfixProjectorAndExplicitPairing(t *testing.T) {
+	const repo = "mradermacher/Qwen3-VL-Reranker-2B-GGUF"
+	listing := `[
+		{"path":"Qwen3-VL-Reranker-2B.IQ4_XS.gguf","type":"file","size":6},
+		{"path":"Qwen3-VL-Reranker-2B.Q4_K_M.gguf","type":"file","size":6},
+		{"path":"Qwen3-VL-Reranker-2B.mmproj-Q8_0.gguf","type":"file","size":8},
+		{"path":"Qwen3-VL-Reranker-2B.mmproj-f16.gguf","type":"file","size":9}
+	]`
+	client := &http.Client{Transport: handlerTransport{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/models/" + repo + "/tree/main":
+			io.WriteString(w, listing)
+		case "/" + repo + "/resolve/main/Qwen3-VL-Reranker-2B.IQ4_XS.gguf":
+			io.WriteString(w, "iq4_xs")
+		case "/" + repo + "/resolve/main/Qwen3-VL-Reranker-2B.Q4_K_M.gguf":
+			io.WriteString(w, "q4_k_m")
+		case "/" + repo + "/resolve/main/Qwen3-VL-Reranker-2B.mmproj-f16.gguf":
+			io.WriteString(w, "projector")
+		default:
+			t.Fatalf("unexpected request %s", r.URL.Path)
+		}
+	})}}
+
+	// Repo-only download recognizes infix .mmproj- and prefers f16 over Q8_0.
+	dirRepo := t.TempDir()
+	specRepo, err := DownloadCustomModel(t.Context(), client, dirRepo, SlotRerank, repo, MirrorHFMirror, "", "", nil)
+	if err != nil || specRepo.Filename != "Qwen3-VL-Reranker-2B.IQ4_XS.gguf" ||
+		specRepo.Projector != "Qwen3-VL-Reranker-2B.mmproj-f16.gguf" || !InspectLocalModel(dirRepo, specRepo).Ready {
+		t.Fatalf("repo download = %+v, %v", specRepo, err)
+	}
+
+	// Explicit quant file also pairs the repo's matching mmproj projector automatically.
+	dirFile := t.TempDir()
+	specFile, err := DownloadCustomModel(t.Context(), client, dirFile, SlotRerank, repo+"/Qwen3-VL-Reranker-2B.Q4_K_M.gguf", MirrorHFMirror, "", "", nil)
+	if err != nil || specFile.Filename != "Qwen3-VL-Reranker-2B.Q4_K_M.gguf" ||
+		specFile.Projector != "Qwen3-VL-Reranker-2B.mmproj-f16.gguf" || InspectLocalModel(dirFile, specFile).MissingProjector() {
+		t.Fatalf("explicit quant download = %+v, %v", specFile, err)
+	}
+
+	// Pointing directly to an infix mmproj file is rejected as a main weight path.
+	if _, err := DownloadCustomModel(t.Context(), client, dirFile, SlotRerank, repo+"/Qwen3-VL-Reranker-2B.mmproj-f16.gguf", MirrorHFMirror, "", "", nil); err == nil {
+		t.Fatal("infix mmproj file should be rejected when entered as main weights")
+	}
+}
+
+func TestSelectProjectorDisambiguatesModelsAndPrecision(t *testing.T) {
+	candidates := []string{
+		"Qwen3-VL-Embedding-2B.mmproj-f16.gguf",
+		"Qwen3-VL-Reranker-2B.mmproj-Q8_0.gguf",
+		"Qwen3-VL-Reranker-2B.mmproj-f16.gguf",
+	}
+	if got := selectProjector("Qwen3-VL-Reranker-2B.IQ4_XS.gguf", candidates); got != "Qwen3-VL-Reranker-2B.mmproj-f16.gguf" {
+		t.Fatalf("selected projector = %q, want Qwen3-VL-Reranker-2B.mmproj-f16.gguf", got)
+	}
+	if got := selectProjector("Qwen3-VL-Embedding-2B.Q4_K_M.gguf", candidates); got != "Qwen3-VL-Embedding-2B.mmproj-f16.gguf" {
+		t.Fatalf("selected projector = %q, want Qwen3-VL-Embedding-2B.mmproj-f16.gguf", got)
+	}
+}
+
+func TestLocalRuntimeRerankRequiresProjectorAndTranslatesMMProjError(t *testing.T) {
+	runtimeDir, modelsDir := t.TempDir(), t.TempDir()
+	bin := filepath.Join(runtimeDir, ServerBinaryName())
+	t.Setenv("LIGHTDESK_LLAMA_SERVER", bin)
+	if err := os.WriteFile(bin, []byte("fixture"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	writeModelFixture(t, modelsDir, "embed.gguf", "embedding weights")
+	writeModelFixture(t, modelsDir, "rerank.gguf", "reranker weights")
+	cfg := Config{
+		Mode:          ModeLocal,
+		Embed:         LocalModelSpec{Filename: "embed.gguf"},
+		RerankEnabled: true,
+		Rerank:        LocalModelSpec{Filename: "rerank.gguf"},
+		Accel:         AccelAuto,
+	}
+	rt, err := LoadLocalRuntime(t.Context(), runtimeDir, modelsDir, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+	if _, err := rt.Rerank(t.Context(), "sunset", [][]byte{[]byte("jpeg")}); err == nil || !strings.Contains(err.Error(), "mmproj") {
+		t.Fatalf("rerank without projector should explain missing mmproj, got %v", err)
+	}
+
+	proc := &modelProcess{addr: "http://mock.local", key: "k"}
+	client := &http.Client{Transport: handlerTransport{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		io.WriteString(w, `{"error":{"message":"multimodal rerank input requires --mmproj"}}`)
+	})}}
+	err = proc.request(t.Context(), client, "/v1/rerank", map[string]any{"query": "q"}, nil)
+	if err == nil || !strings.Contains(err.Error(), "视觉投影文件") {
+		t.Fatalf("expected friendly mmproj error message, got %v", err)
+	}
+
+	templateClient := &http.Client{Transport: handlerTransport{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		io.WriteString(w, `{"error":{"message":"multimodal rerank input requires a model with a rerank chat template"}}`)
+	})}}
+	err = proc.request(t.Context(), templateClient, "/v1/rerank", map[string]any{"query": "q"}, nil)
+	if err == nil || !strings.Contains(err.Error(), "tokenizer.chat_template.rerank") {
+		t.Fatalf("expected friendly rerank template error message, got %v", err)
+	}
+}
+
+func buildGGUFHeaderFixture(t *testing.T, kvs map[string]string) string {
+	t.Helper()
+	var gguf bytes.Buffer
+	gguf.WriteString("GGUF")
+	writeUint := func(value any) {
+		t.Helper()
+		if err := binary.Write(&gguf, binary.LittleEndian, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeString := func(value string) {
+		writeUint(uint64(len(value)))
+		gguf.WriteString(value)
+	}
+	writeUint(uint32(3))
+	writeUint(uint64(0))
+	writeUint(uint64(len(kvs)))
+	for k, v := range kvs {
+		writeString(k)
+		writeUint(uint32(8))
+		writeString(v)
+	}
+	return gguf.String()
+}
+
+func TestInspectLocalSlotAndRuntimeDetectMissingRerankTemplate(t *testing.T) {
+	runtimeDir, modelsDir := t.TempDir(), t.TempDir()
+	bin := filepath.Join(runtimeDir, ServerBinaryName())
+	t.Setenv("LIGHTDESK_LLAMA_SERVER", bin)
+	if err := os.WriteFile(bin, []byte("fixture"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	withoutTemplate := buildGGUFHeaderFixture(t, map[string]string{
+		"general.architecture":   "qwen3vl",
+		"tokenizer.chat_template": "{{ messages }}",
+	})
+	withLongTemplate := buildGGUFHeaderFixture(t, map[string]string{
+		"general.architecture":           "qwen3vl",
+		"tokenizer.chat_template.rerank": strings.Repeat(" ", 1200) + "<Query>: {{ query }}<Document>: {{ document }}",
+	})
+	writeModelFixture(t, modelsDir, "embed.gguf", withoutTemplate)
+	writeModelFixture(t, modelsDir, "rerank-missing.gguf", withoutTemplate)
+	writeModelFixture(t, modelsDir, "rerank-valid.gguf", withLongTemplate)
+	writeModelFixture(t, modelsDir, "mmproj-rerank.gguf", "projector")
+
+	embedStatus := InspectLocalSlot(modelsDir, SlotEmbed, LocalModelSpec{Filename: "embed.gguf", Projector: "mmproj-rerank.gguf"})
+	if !embedStatus.Ready || embedStatus.IncompatibleReranker() {
+		t.Fatalf("embed slot should not require rerank template: %+v", embedStatus)
+	}
+
+	badSpec := LocalModelSpec{Filename: "rerank-missing.gguf", Projector: "mmproj-rerank.gguf"}
+	badStatus := InspectLocalSlot(modelsDir, SlotRerank, badSpec)
+	if !badStatus.Ready || !badStatus.IncompatibleReranker() {
+		t.Fatalf("reranker GGUF without tokenizer.chat_template.rerank should be flagged: %+v", badStatus)
+	}
+
+	goodSpec := LocalModelSpec{Filename: "rerank-valid.gguf", Projector: "mmproj-rerank.gguf"}
+	goodStatus := InspectLocalSlot(modelsDir, SlotRerank, goodSpec)
+	if !goodStatus.Ready || goodStatus.IncompatibleReranker() {
+		t.Fatalf("reranker GGUF with tokenizer.chat_template.rerank should pass: %+v", goodStatus)
+	}
+
+	rt, err := LoadLocalRuntime(t.Context(), runtimeDir, modelsDir, Config{
+		Mode:          ModeLocal,
+		Embed:         LocalModelSpec{Filename: "embed.gguf", Projector: "mmproj-rerank.gguf"},
+		RerankEnabled: true,
+		Rerank:        badSpec,
+		Accel:         AccelAuto,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+	if _, err := rt.Rerank(t.Context(), "sunset", [][]byte{[]byte("jpeg")}); err == nil || !strings.Contains(err.Error(), "tokenizer.chat_template.rerank") {
+		t.Fatalf("rerank with incompatible GGUF should fail fast with clear error, got %v", err)
 	}
 }
 

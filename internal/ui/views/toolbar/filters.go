@@ -64,7 +64,7 @@ func contentSearch(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette
 		MinWidth(minWidth).Grow(1).
 		OnChange(a.SearchDraftChanged).OnSubmit(a.SubmitContentSearch)
 
-	inlineSearchChip(a, c, t, p)
+	inlineSearchChip(a, c, t, p, compact)
 }
 
 func FormatSegments(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, compact bool) {
