@@ -63,6 +63,10 @@ func (a *Browser) compareFiltered(i, j int) int {
 }
 
 func (a *Browser) ApplyFilters() {
+	if a.SimilarResultsActive() {
+		a.searchSimilarWithFilters()
+		return
+	}
 	if a.ContentResultsActive() {
 		a.searchWithFilters(false)
 		return

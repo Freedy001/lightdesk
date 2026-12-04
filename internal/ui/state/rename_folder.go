@@ -72,6 +72,15 @@ func (a *Browser) applyFolderRename(rename server.FolderRename) {
 	a.Folders.applyRename(previousRoot, rename)
 	a.rebaseFolderUndo(rename)
 	if len(rename.Moved) > 0 {
+		if target := a.Search.SimilarPhoto; target != nil {
+			for _, move := range rename.Moved {
+				if move.OldID == target.ID {
+					photo := move.Photo
+					a.Search.SimilarPhoto = &photo
+					break
+				}
+			}
+		}
 		a.applyMovedPhotos(rename.Moved)
 	}
 	a.Status = "已重命名文件夹为 " + filepath.Base(rename.To)

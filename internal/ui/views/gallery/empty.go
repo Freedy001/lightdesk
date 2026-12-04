@@ -42,8 +42,19 @@ func Empty(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, topIns
 					ui.Icon(c, icons.Folder).FontSize(14).TextColor(p.GlassText)
 					ui.Text(c, "打开照片文件夹").FontSize(13).FontWeight(600).TextColor(p.GlassText).SingleLine()
 				})
-			case a.Search.Offline && a.Search.Submitted != "":
+			case a.Search.Offline && (a.Search.Submitted != "" || a.Search.SimilarPhoto != nil):
 				ui.Text(c, "照片来源已断开").FontSize(18).FontWeight(600)
+			case a.Search.SimilarPhoto != nil:
+				switch a.Search.Phase {
+				case state.SearchError:
+					ui.Text(c, "相似图片查找未完成").FontSize(18).FontWeight(600)
+					if a.Search.QueryErr != "" {
+						ui.Text(c, a.Search.QueryErr).FontSize(12.5).TextColor(t.TextMuted).TextAlign(ui.Center)
+					}
+				default:
+					ui.Text(c, "没有找到相似照片").FontSize(18).FontWeight(600)
+					ui.Text(c, "点击顶部搜索栏中的 × 返回照片列表。").FontSize(12.5).TextColor(t.TextMuted).TextAlign(ui.Center)
+				}
 			case a.Search.Submitted != "":
 				switch a.Search.Phase {
 				case state.SearchEmpty, state.SearchComplete:
@@ -78,6 +89,9 @@ func loadingLabel(a *state.Browser) string {
 		return "正在读取照片…"
 	case a.SystemPhotos.Active && a.SystemPhotos.Loading:
 		return "正在读取系统照片图库…"
+	case !a.SystemPhotos.Active && a.Root != "" && !a.Search.Offline &&
+		a.Search.SimilarPhoto != nil && a.Search.Phase == state.SearchRecalling:
+		return "正在查找相似图片…"
 	case !a.Search.Offline && a.Search.Submitted != "" && a.Search.Phase == state.SearchRecalling:
 		return "正在查找照片…"
 	default:

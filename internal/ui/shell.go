@@ -67,6 +67,10 @@ func rootView(a *state.Browser) func(*ui.Context) {
 					a.Search.IndexPopoverOpen = false
 					return
 				}
+				if a.Search.SimilarPhoto != nil {
+					a.ClearSimilarSearch()
+					return
+				}
 				a.ClearSelection()
 			})
 		}

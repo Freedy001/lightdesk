@@ -69,6 +69,11 @@ var (
 			`<path d="M10 .5 12.4 4H7.6Zm0 19-2.4-3.5h4.8Z" fill="currentColor" stroke="none"/>`,
 	)
 	GalleryLayout = GalleryAspect
+	Similar       = stroke(
+		`<path d="M7.8 15.8H4.5A1.7 1.7 0 0 1 2.8 14.1V5a1.7 1.7 0 0 1 1.7-1.7h10.1A1.7 1.7 0 0 1 16.3 5v2"/>` +
+			`<path d="m4.8 11.4 2.1-2.5 1.4 1.4m7.3 4.5 2.4 2.4"/>` +
+			`<circle cx="12.9" cy="12" r="3.8"/>`,
+	)
 	Close = stroke(
 		`<path d="M5.2 5.2 14.8 14.8M14.8 5.2 5.2 14.8"/>`,
 	)

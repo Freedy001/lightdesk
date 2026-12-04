@@ -6,6 +6,7 @@ import (
 
 	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
+	"lightdesk/internal/server"
 	"lightdesk/internal/server/platform"
 	"lightdesk/internal/ui/icons"
 	"lightdesk/internal/ui/state"
@@ -50,6 +51,11 @@ func contentSearch(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette
 	if compact {
 		minWidth = 48
 	}
+	if ref := a.Search.SimilarPhoto; ref != nil {
+		similarSearchTag(a, c, t, p, *ref, minWidth, compact)
+		inlineSearchChip(a, c, t, p, compact)
+		return
+	}
 	placeholder := "按画面描述搜索，如雪山日出、徒步剪影"
 	if !a.Search.HasModel() {
 		placeholder = "在左下角设置模型后按画面搜索…"
@@ -61,6 +67,40 @@ func contentSearch(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette
 		OnChange(a.SearchDraftChanged).OnSubmit(a.SubmitContentSearch)
 
 	inlineSearchChip(a, c, t, p, compact)
+}
+
+func similarSearchTag(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, ref server.Photo, minWidth float32, compact bool) {
+	prefix := "相似于 "
+	if compact {
+		prefix = "相似 "
+	}
+	ui.Row(c.Key("similar-search-slot")).Grow(1).MinWidth(minWidth).AlignItems(ui.Center).Padding(0, 4).Children(func() {
+		tag := ui.Row(c.Key("similar-search-tag")).MaxWidth(260).Padding(2.5, 6, 2.5, 5).Radius(999).
+			AlignItems(ui.Center).Gap(5).Shrink(1).MinWidth(0).
+			Background(p.CobaltSoft).Border(1, p.CobaltRing).
+			Tooltip("正在查看与「" + ref.Name + "」相似的照片，点击 × 返回")
+		tag.Children(func() {
+			if item, ok := a.Thumbnails.Lookup(ref.ID); ok && item.Bitmap != nil {
+				ui.Box(c).Size(18, 18).Radius(999).Clip().Shrink(0).Background(p.PhotoBg).Children(func() {
+					ui.Image(c, item.Bitmap).Fill().Fit(ui.Cover)
+				})
+			} else {
+				ui.Icon(c, icons.Similar).FontSize(12.5).TextColor(p.Cobalt)
+			}
+			ui.Text(c, prefix+ref.Name).FontSize(11.5).FontWeight(550).TextColor(t.Text).
+				SingleLine().Shrink(1).MinWidth(0).TruncateMiddle()
+			closeBtn := ui.ButtonBase(c.Key("similar-search-close")).Size(18, 18).Radius(999).Center().Shrink(0).
+				Cursor(ui.CursorPointer).Label("退出相似查找").Tooltip("返回照片列表 (Esc)").
+				OnClick(a.ClearSimilarSearch)
+			closeBg := ui.Transparent
+			if closeBtn.Hovered() || closeBtn.Pressed() {
+				closeBg = p.Cobalt.Alpha(0.22)
+			}
+			closeBtn.Background(closeBg).Transition(theme.ColorEase).Children(func() {
+				ui.Icon(c, icons.Close).FontSize(10).TextColor(p.Cobalt)
+			})
+		})
+	})
 }
 
 func FormatSegments(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, compact bool) {

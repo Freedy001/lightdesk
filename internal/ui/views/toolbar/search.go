@@ -11,7 +11,9 @@ import (
 
 func inlineSearchChip(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, compact bool) {
 	s := &a.Search
-	if s.Submitted == "" && s.QueryErr == "" {
+	similarActive := s.SimilarPhoto != nil
+	activeQuery := s.Submitted != "" || similarActive
+	if !activeQuery && s.QueryErr == "" {
 		inlineIndexChip(a, c, t, p, compact)
 		return
 	}
@@ -22,10 +24,10 @@ func inlineSearchChip(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Pale
 	tip := s.QueryErr
 
 	switch {
-	case s.Offline && s.Submitted != "":
+	case s.Offline && activeQuery:
 		label = "来源已断开"
 		bg, fg = p.AmberSoft, p.Amber
-	case s.Pressure == platform.MemoryCritical && s.Submitted != "":
+	case s.Pressure == platform.MemoryCritical && activeQuery:
 		label = "内存不足"
 		bg, fg = p.AmberSoft, p.Amber
 	case s.Phase == state.SearchRecalling:
@@ -51,6 +53,9 @@ func inlineSearchChip(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Pale
 		bg, fg = p.AmberSoft, p.Amber
 	case s.Phase == state.SearchError || s.QueryErr != "":
 		label = "搜索失败"
+		if similarActive {
+			label = "查找失败"
+		}
 		bg, fg = p.DangerSoft, t.Danger
 	}
 	if label == "" {
@@ -60,13 +65,13 @@ func inlineSearchChip(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Pale
 	ui.Row(c).Padding(2.5, 7).Radius(999).AlignItems(ui.Center).Gap(4).Shrink(0).
 		Background(bg).Tooltip(tip).Children(func() {
 		ui.Text(c, label).FontSize(11).FontWeight(550).TextColor(fg).SingleLine().Role(ui.RoleStatus)
-		if s.Phase == state.SearchRecalling || s.Phase == state.SearchReranking {
+		if !similarActive && (s.Phase == state.SearchRecalling || s.Phase == state.SearchReranking) {
 			btn := ui.ButtonBase(c).Padding(0, 2).Radius(999).Cursor(ui.CursorPointer).
 				Label("取消搜索").OnClick(a.CancelContentSearch)
 			btn.Children(func() {
 				ui.Text(c, "×").FontSize(12).FontWeight(650).TextColor(fg).SingleLine()
 			})
-		} else if s.Submitted != "" || s.QueryErr != "" {
+		} else if !similarActive && (s.Submitted != "" || s.QueryErr != "") {
 			btn := ui.ButtonBase(c).Padding(0, 2).Radius(999).Cursor(ui.CursorPointer).
 				Label("退出搜索").OnClick(a.ClearContentSearch)
 			btn.Children(func() {

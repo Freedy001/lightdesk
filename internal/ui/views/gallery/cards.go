@@ -111,6 +111,11 @@ func photoCard(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, po
 			a.Preview.Dir = 0
 			a.OpenPreview(i, pos)
 		}
+		if !photo.IsVideo() && !a.SystemPhotos.Active {
+			if m.Item("查找相似图片").Chosen() {
+				a.FindSimilarPhotos(photo)
+			}
+		}
 		m.Separator()
 		if m.Item(copyLabel).Shortcut(ui.Cmd, ui.KeyC).Disabled(n == 0 || photo.AssetID != "" && (a.Task != "" || a.Picking)).Chosen() {
 			a.CopySelectionToClipboard(c)

@@ -71,6 +71,7 @@ func (d DownloadState) Fraction() float64 {
 
 type PhotoSearch struct {
 	Draft, Submitted  string
+	SimilarPhoto      *server.Photo
 	Field             ui.Handle
 	DetailsOpen       bool
 	DialogTab         int
@@ -1199,8 +1200,10 @@ func (a *Browser) finishSearchScan(preserveIndexSettings bool) {
 	s.Offline = scope.ID != "" && !scope.Available()
 	if changed {
 		s.QueryErr = ""
-		s.Submitted, s.Phase = "", SearchIdle
+		s.Submitted, s.SimilarPhoto, s.Phase = "", nil, SearchIdle
 		a.applyBrowseFilters()
+	} else if s.SimilarPhoto != nil {
+		a.searchSimilarWithFilters()
 	} else if s.Submitted != "" {
 		a.searchWithFilters(false)
 	}
@@ -1213,7 +1216,7 @@ func (a *Browser) markSearchOffline() {
 	s.Offline = true
 	s.stopQuery()
 	s.photoIndexState.stop()
-	if s.Submitted != "" {
+	if s.Submitted != "" || s.SimilarPhoto != nil {
 		s.Phase = SearchError
 		a.setSearchResults(nil, false)
 	}
@@ -1238,9 +1241,111 @@ func (a *Browser) ClearContentSearch() {
 	a.Search.stopQuery()
 	a.Search.candidates = nil
 	a.Search.Draft = ""
+	a.Search.SimilarPhoto = nil
 	a.Search.Submitted, a.Search.Phase, a.Search.QueryErr = "", SearchIdle, ""
 	a.ClearSelection()
 	a.applyBrowseFilters()
+}
+
+func (a *Browser) ClearSimilarSearch() {
+	if a.Search.SimilarPhoto == nil {
+		return
+	}
+	a.ClearContentSearch()
+}
+
+func (a *Browser) FindSimilarPhotos(photo server.Photo) {
+	if a.SystemPhotos.Active || photo.IsVideo() {
+		return
+	}
+	s := &a.Search
+	target := photo
+	s.Draft = ""
+	s.Submitted = ""
+	s.SimilarPhoto = &target
+	s.QueryErr = ""
+	a.searchSimilarWithFilters()
+}
+
+func (a *Browser) searchSimilarWithFilters() {
+	s := &a.Search
+	if s.SimilarPhoto == nil {
+		return
+	}
+	s.stopQuery()
+	if s.Offline {
+		s.Phase = SearchError
+		s.QueryErr = "照片来源已断开"
+		return
+	}
+	if a.Ctx.Err() != nil {
+		return
+	}
+	target := *s.SimilarPhoto
+	s.QueryErr, s.Done, s.Total = "", 0, 0
+	s.candidates = nil
+	eligible := make([]server.Photo, 0, len(a.Photos))
+	for _, photo := range a.Photos {
+		if a.matches(photo) && !photo.IsVideo() {
+			eligible = append(eligible, photo)
+		}
+	}
+	scope := s.source
+	if scope.ID == "" && a.Lib != nil {
+		scope = a.Lib.PhotoSource()
+	}
+	req := search.SimilarRequest{
+		Source:   scope,
+		Target:   target,
+		Eligible: eligible,
+	}
+	if a.Update == nil {
+		results, err := s.service.SearchSimilar(a.Ctx, s.model, req)
+		if err != nil {
+			s.QueryErr = err.Error()
+			s.Phase = SearchError
+			a.setSearchResults(nil, false)
+			return
+		}
+		if len(results) == 0 {
+			s.Phase = SearchEmpty
+			a.setSearchResults(nil, false)
+			return
+		}
+		s.Phase = SearchComplete
+		a.setSearchResults(results, false)
+		return
+	}
+	s.Phase = SearchRecalling
+	a.setSearchResults(nil, false)
+	id, model := s.searchEpoch, s.model
+	ctx, cancel := context.WithCancel(a.Ctx)
+	s.queryCancel = cancel
+	a.Jobs.Go(func() {
+		defer cancel()
+		results, err := s.service.SearchSimilar(ctx, model, req)
+		a.Update(func() {
+			if s.searchEpoch != id {
+				return
+			}
+			s.queryCancel = nil
+			switch {
+			case errors.Is(err, server.ErrPhotoSourceUnavailable):
+				a.markSearchOffline()
+			case err != nil && !errors.Is(err, context.Canceled):
+				s.QueryErr = err.Error()
+				s.Phase = SearchError
+			case err == nil:
+				if len(results) == 0 {
+					s.Phase = SearchEmpty
+					a.setSearchResults(nil, false)
+				} else {
+					s.Phase = SearchComplete
+					a.setSearchResults(results, false)
+				}
+			}
+		})
+	})
 }
 
 func (a *Browser) SearchDraftChanged() {
@@ -1274,6 +1379,7 @@ func (a *Browser) SubmitContentSearch() {
 		s.QueryErr = err.Error()
 		return
 	}
+	s.SimilarPhoto = nil
 	s.Submitted = query
 	a.searchWithFilters(false)
 }
@@ -1318,6 +1424,10 @@ func (a *Browser) cantSearchReason() string {
 func (a *Browser) CancelContentSearch() {
 	s := &a.Search
 	s.stopQuery()
+	if s.SimilarPhoto != nil {
+		a.ClearSimilarSearch()
+		return
+	}
 	if len(s.candidates) > 0 {
 		s.Phase = SearchIncomplete
 		return
@@ -1491,6 +1601,10 @@ func (a *Browser) setSearchResults(photos []server.Photo, preserve bool) {
 	}
 }
 
+func (a *Browser) SimilarResultsActive() bool {
+	return !a.SystemPhotos.Active && a.Search.SimilarPhoto != nil
+}
+
 func (a *Browser) ContentResultsActive() bool {
-	return a.Search.Submitted != ""
+	return a.Search.Submitted != "" || a.SimilarResultsActive()
 }
