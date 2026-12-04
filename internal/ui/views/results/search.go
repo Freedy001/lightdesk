@@ -124,6 +124,13 @@ func settingsTabItems(st sheetStyle) []settingsTabItem {
 			badgeColor: st.amber,
 		},
 		{
+			id:         state.SearchTabSync,
+			label:      "云盘同步",
+			subtitle:   "绑定 Google Drive 账号与本机相册目录的双向同步",
+			icon:       icons.Cloud,
+			badgeColor: ui.Hex("#0EA5E9"),
+		},
+		{
 			id:         state.SearchTabEnv,
 			label:      "环境",
 			subtitle:   "查看 ExifTool 元数据引擎与本地推理运行时状态",
@@ -240,6 +247,8 @@ func SearchDialog(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette)
 												remoteServiceTab(a, c, st)
 											case state.SearchTabCull:
 												cullSettingsTab(a, c, st)
+											case state.SearchTabSync:
+												syncSettingsTab(a, c, st)
 											case state.SearchTabEnv:
 												environmentTab(a, c, st)
 											default:
@@ -272,6 +281,9 @@ func settingsSidebarTabs(a *state.Browser, c *ui.Context, st sheetStyle, items [
 			}
 			s.ModelErr = ""
 			a.RefreshSearchAssetStatus()
+			if s.DialogTab == state.SearchTabSync {
+				a.RefreshSyncDevices()
+			}
 		}).Children(func() {
 		for i, item := range items {
 			active := s.DialogTab == item.id

@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"lightdesk/internal/search"
 	"lightdesk/internal/server/platform"
+	ldsync "lightdesk/internal/sync"
 	"lightdesk/internal/ui/icons"
 	"lightdesk/internal/ui/state"
 	"lightdesk/internal/ui/theme"
@@ -150,13 +151,27 @@ func bottomSettingsBar(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Pal
 		*completedUntil = c.Now().Add(completionDuration)
 	}
 	*lastDoneSeq = s.IndexCompletedSeq
-	showCheck := modelPhase == state.ModelIndexComplete && c.Now().Before(*completedUntil)
-	if showCheck {
+	showIndexCheck := modelPhase == state.ModelIndexComplete && c.Now().Before(*completedUntil)
+	if showIndexCheck {
 		c.After(completedUntil.Sub(c.Now()))
 	} else if modelPhase == state.ModelIndexComplete {
 		modelPhase = state.ModelIndexNone
 	}
 
+	lastSyncSeq := ui.Local(bar, "last-sync-completion", func() uint64 { return 0 })
+	syncCompletedUntil := ui.Local(bar, "sync-completed-until", func() time.Time { return time.Time{} })
+	if a.Sync.Snapshot.Phase != ldsync.PhaseIdle {
+		*syncCompletedUntil = time.Time{}
+	} else if a.Sync.Snapshot.CompletedSeq != *lastSyncSeq && a.Sync.Snapshot.CompletedSeq > 0 {
+		*syncCompletedUntil = c.Now().Add(completionDuration)
+	}
+	*lastSyncSeq = a.Sync.Snapshot.CompletedSeq
+	showSyncCheck := a.Sync.Snapshot.Phase == ldsync.PhaseIdle && c.Now().Before(*syncCompletedUntil)
+	if showSyncCheck {
+		c.After(syncCompletedUntil.Sub(c.Now()))
+	}
+
+	showCheck := showIndexCheck || showSyncCheck
 	showIndicator := showCheck || a.IndexIndicatorVisible()
 	background := s.BackgroundIndexes()
 	if !showIndicator {
@@ -167,7 +182,7 @@ func bottomSettingsBar(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Pal
 		// Settings button
 		settingsBtn := ui.ButtonBase(c).Grow(1).MinWidth(0).Padding(7, 9).Radius(9).
 			AlignItems(ui.Center).Gap(8).Cursor(ui.CursorPointer).
-			Label("设置").Tooltip("打开模型与环境设置").
+			Label("设置").Tooltip("打开模型、选片、云盘同步与环境设置").
 			OnClick(func() {
 				s.IndexPopoverOpen = false
 				a.OpenSearchSettings()
@@ -182,15 +197,21 @@ func bottomSettingsBar(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Pal
 			ui.Icon(c, icons.Settings).FontSize(15).TextColor(p.InkSecondary)
 			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 				ui.Text(c, "设置").FontSize(12.5).FontWeight(550).TextColor(t.Text).SingleLine()
-				ui.Text(c, s.SidebarModelCaption()).FontSize(10.5).TextColor(t.TextMuted).SingleLine().TruncateMiddle()
+				ui.Text(c, a.SidebarBottomCaption()).FontSize(10.5).TextColor(t.TextMuted).SingleLine().TruncateMiddle()
 			})
 			dotCol := p.Amber
 			switch {
+			case a.SyncConflictCount() > 0:
+				dotCol = p.Amber
+			case a.Sync.Snapshot.Phase == ldsync.PhaseError:
+				dotCol = t.Danger
+			case a.Sync.Snapshot.Phase == ldsync.PhaseSyncing:
+				dotCol = p.Cobalt
 			case s.DownloadingAny():
 				dotCol = p.Violet
 			case s.LoadingModel:
 				dotCol = p.Cobalt
-			case s.SidebarModelReady():
+			case s.SidebarModelReady() || a.SyncConnected():
 				dotCol = p.Emerald
 			}
 			ui.Box(c).Size(6.5, 6.5).Radius(999).Shrink(0).Background(dotCol)
@@ -241,6 +262,23 @@ func bottomSettingsBar(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Pal
 				}).Children(func() {
 					ui.Icon(c, icons.Sparkles).FontSize(12).TextColor(animIcon)
 				})
+			case a.SyncIndicatorVisible():
+				targetRing := p.RingTrack
+				targetIcon := p.InkFaint
+				if ringBtn.Hovered() || s.IndexPopoverOpen {
+					targetRing = p.Cobalt.Alpha(0.55)
+					targetIcon = p.Cobalt
+				}
+				animRing := ringBtn.AnimateColor("sync-idle-ring", targetRing, theme.TextColorEase)
+				animIcon := ringBtn.AnimateColor("sync-idle-icon", targetIcon, theme.TextColorEase)
+				ringBtn.Draw(func(painter *ui.Painter, r ui.Rect) {
+					cx, cy := r.X+r.W/2, r.Y+r.H/2
+					const radius = float32(11.8)
+					circle := new(ui.Path).Circle(cx, cy, radius)
+					painter.StrokePath(circle, 1.5, animRing)
+				}).Children(func() {
+					ui.Icon(c, icons.Cloud).FontSize(12.5).TextColor(animIcon)
+				})
 			}
 			if showCheck && len(rings) == 0 {
 				ringBtn.Children(func() {
@@ -290,7 +328,47 @@ func activeRingSpecs(a *state.Browser, t *ui.Theme, p theme.Palette, modelPhase 
 			color:         p.Violet,
 		})
 	}
+	if spec, ok := syncRingSpec(a, t, p); ok {
+		rings = append(rings, spec)
+	}
 	return rings
+}
+
+func syncRingSpec(a *state.Browser, t *ui.Theme, p theme.Palette) (ringSpec, bool) {
+	snap := a.Sync.Snapshot
+	switch snap.Phase {
+	case ldsync.PhaseSyncing:
+		return ringSpec{
+			frac:          snap.Fraction(),
+			indeterminate: snap.TotalFiles == 0 && snap.BytesTotal == 0,
+			color:         p.Cobalt,
+		}, true
+	case ldsync.PhasePaused:
+		frac := snap.Fraction()
+		if frac <= 0 {
+			frac = 1
+		}
+		return ringSpec{
+			frac:  frac,
+			glyph: ringGlyphPause,
+			color: p.Amber,
+		}, true
+	case ldsync.PhaseConflict:
+		return ringSpec{
+			frac:  1,
+			pulse: true,
+			glyph: ringGlyphAlert,
+			color: p.Amber,
+		}, true
+	case ldsync.PhaseError:
+		return ringSpec{
+			frac:  1,
+			glyph: ringGlyphAlert,
+			color: t.Danger,
+		}, true
+	default:
+		return ringSpec{}, false
+	}
 }
 
 func modelIndexRingSpec(s *state.PhotoSearch, t *ui.Theme, p theme.Palette, phase state.ModelIndexPhase) (ringSpec, bool) {
@@ -375,10 +453,38 @@ func indexIndicatorTooltip(a *state.Browser, phase state.ModelIndexPhase, backgr
 	if s.DownloadingAny() {
 		parts = append(parts, s.DownloadSummary())
 	}
+	if syncTip := syncIndicatorTooltip(a); syncTip != "" {
+		parts = append(parts, syncTip)
+	}
 	if len(parts) == 0 {
-		return "查看扫描与建库进度"
+		return "查看扫描、建库与云盘同步进度"
 	}
 	return strings.Join(parts, " · ")
+}
+
+func syncIndicatorTooltip(a *state.Browser) string {
+	snap := a.Sync.Snapshot
+	switch snap.Phase {
+	case ldsync.PhaseSyncing:
+		if snap.CurrentFile != "" {
+			return fmt.Sprintf("Google Drive 同步中 %d%% · %s", int(snap.Fraction()*100), snap.CurrentFile)
+		}
+		return fmt.Sprintf("Google Drive 同步中 %d%%", int(snap.Fraction()*100))
+	case ldsync.PhasePaused:
+		return "Google Drive 同步已暂停，点击查看或继续"
+	case ldsync.PhaseConflict:
+		return fmt.Sprintf("Google Drive 存在 %d 项同步冲突，点击前往处理", len(snap.Conflicts))
+	case ldsync.PhaseError:
+		if snap.LastError != "" {
+			return "Google Drive 同步异常：" + snap.LastError
+		}
+		return "Google Drive 同步异常，点击查看详情"
+	default:
+		if a.SyncConnected() && a.SyncEnabledPairCount() > 0 {
+			return fmt.Sprintf("Google Drive 已就绪 · %d 对目录已绑定", a.SyncEnabledPairCount())
+		}
+		return ""
+	}
 }
 
 func drawConcentricRings(painter *ui.Painter, r ui.Rect, trackCol ui.Color, rings []ringSpec, reduceMotion bool) {
@@ -493,8 +599,12 @@ func indexDetailsPopover(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.P
 
 		ui.Column(c).FillWidth().Gap(11).Children(func() {
 			// Header
+			popTitle := "索引进度"
+			if a.SyncIndicatorVisible() {
+				popTitle = "后台任务进度"
+			}
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "索引进度").FontSize(13).FontWeight(650).TextColor(t.Text).Grow(1).SingleLine()
+				ui.Text(c, popTitle).FontSize(13).FontWeight(650).TextColor(t.Text).Grow(1).SingleLine()
 				closeBtn := ui.ButtonBase(c).Size(24, 24).Radius(999).Center().Cursor(ui.CursorPointer).
 					Label("关闭索引详情").OnClick(func() { s.IndexPopoverOpen = false })
 				if closeBtn.Hovered() {
@@ -595,9 +705,21 @@ func indexDetailsPopover(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.P
 				})
 			}
 
+			if a.SyncIndicatorVisible() {
+				if shown > 0 {
+					ui.Box(c).FillWidth().Height(1).Background(p.Hairline)
+				}
+				shown++
+				driveSyncPopoverSection(a, c, t, p, multiRings, reduceMotion)
+			}
+
 			ui.Box(c).FillWidth().Height(1).Background(p.Hairline)
 			footerNote := "建库在后台进行，照片原件始终只读"
 			switch {
+			case a.SyncConflictCount() > 0:
+				footerNote = "冲突原图已安全保留，不会静默覆盖"
+			case a.SyncIndicatorVisible() && modelPhase == state.ModelIndexNone:
+				footerNote = "云盘同步在后台静默进行，不打断浏览"
 			case modelPhase == state.ModelIndexPausedMemory:
 				footerNote = "内存恢复后将自动继续建库"
 			case modelPhase == state.ModelIndexComplete && !scanActive && len(dlKeys) == 0:
@@ -605,12 +727,100 @@ func indexDetailsPopover(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.P
 			}
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 				ui.Text(c, footerNote).FontSize(11).TextColor(t.TextMuted).Grow(1).MinWidth(0).SingleLine().TruncateMiddle()
-				popLinkButton(c, "打开模型设置", p.Cobalt, false, func() {
-					s.IndexPopoverOpen = false
-					a.OpenSearchSettings()
-				})
+				if a.SyncIndicatorVisible() {
+					popLinkButton(c, "云盘设置", p.Cobalt, false, a.OpenSyncSettings)
+				} else {
+					popLinkButton(c, "打开模型设置", p.Cobalt, false, func() {
+						s.IndexPopoverOpen = false
+						a.OpenSearchSettings()
+					})
+				}
 			})
 		})
+	})
+}
+
+func driveSyncPopoverSection(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, multiRings, reduceMotion bool) {
+	snap := a.Sync.Snapshot
+	ringTag := ""
+	if multiRings && a.SyncRingActive() {
+		ringTag = "云盘环"
+	}
+	ui.Column(c).FillWidth().Gap(8).Children(func() {
+		switch snap.Phase {
+		case ldsync.PhaseSyncing:
+			pct := int(snap.Fraction() * 100)
+			pctText := fmt.Sprintf("%d%%", pct)
+			if snap.TotalFiles == 0 && snap.BytesTotal == 0 {
+				pctText = "检查变更"
+			}
+			dirLabel := "上传中"
+			switch {
+			case snap.ActiveUploads > 0 && snap.ActiveDownloads > 0:
+				dirLabel = "同步中"
+			case snap.ActiveDownloads > 0 || (snap.ActiveUploads == 0 && snap.CurrentDirection == ldsync.DirectionDownload):
+				dirLabel = "下载中"
+			}
+			meta := fmt.Sprintf("%s · %d / %d 项", dirLabel, snap.DoneFiles, max(snap.TotalFiles, snap.DoneFiles))
+			switch {
+			case snap.SpeedBPS >= 1_000_000:
+				meta += fmt.Sprintf(" · %.1f MB/s", snap.SpeedBPS/1_000_000)
+			case snap.SpeedBPS >= 1_000:
+				meta += fmt.Sprintf(" · %.1f KB/s", snap.SpeedBPS/1_000)
+			case snap.SpeedBPS > 0:
+				meta += fmt.Sprintf(" · %.1f B/s", snap.SpeedBPS)
+			}
+			spec, _ := syncRingSpec(a, t, p)
+			ringDetailRow(c, t, p, spec, reduceMotion, "Google Drive 同步", ringTag, pctText, meta, func() {
+				popLinkButton(c, "暂停", p.InkSecondary, false, a.PauseCloudSync)
+			})
+
+		case ldsync.PhasePaused:
+			spec, _ := syncRingSpec(a, t, p)
+			ringDetailRow(c, t, p, spec, reduceMotion, "Google Drive 同步", ringTag, "已暂停",
+				fmt.Sprintf("%d 对目录已绑定", a.SyncEnabledPairCount()), func() {
+					popLinkButton(c, "继续", p.Emerald, false, a.ResumeCloudSync)
+				})
+
+		case ldsync.PhaseConflict:
+			spec, _ := syncRingSpec(a, t, p)
+			n := len(snap.Conflicts)
+			ringDetailRow(c, t, p, spec, reduceMotion, "Google Drive 冲突", ringTag,
+				fmt.Sprintf("%d 项待处理", n), "双端均有修改，原图已安全保护", func() {
+					popLinkButton(c, "前往处理冲突", p.Amber, false, a.OpenSyncConflictDialog)
+				})
+
+		case ldsync.PhaseError:
+			spec, _ := syncRingSpec(a, t, p)
+			meta := snap.LastError
+			if meta == "" {
+				meta = "请检查网络或代理设置后重试"
+			}
+			ringDetailRow(c, t, p, spec, reduceMotion, "Google Drive 同步", ringTag, "同步异常", meta, func() {
+				popLinkButton(c, "重试", p.Cobalt, false, a.TriggerSyncNow)
+			})
+
+		default:
+			meta := fmt.Sprintf("%d 对目录已绑定", a.SyncEnabledPairCount())
+			if !snap.LastSyncAt.IsZero() {
+				meta += " · 上次 " + snap.LastSyncAt.Format("15:04")
+			}
+			badgeDetailRow(c, t, p, p.Emerald, p.Emerald.Alpha(0.14), icons.Cloud,
+				"Google Drive 同步", "", "已同步", meta, func() {
+					popLinkButton(c, "立即同步", p.Cobalt, false, a.TriggerSyncNow)
+				})
+		}
+
+		// If syncing/paused/error ALSO has pending conflicts, still expose quick jump to Conflict dialog!
+		if snap.Phase != ldsync.PhaseConflict && len(snap.Conflicts) > 0 {
+			ui.Row(c).FillWidth().Padding(7, 9).Radius(8).Gap(6).AlignItems(ui.Center).
+				Background(p.AmberSoft).Children(func() {
+				ui.Icon(c, icons.Alert).FontSize(12).TextColor(p.Amber).Shrink(0)
+				ui.Text(c, fmt.Sprintf("存在 %d 项待处理同步冲突", len(snap.Conflicts))).
+					FontSize(11).TextColor(p.Amber).Grow(1).MinWidth(0).SingleLine()
+				popLinkButton(c, "前往处理冲突", p.Amber, false, a.OpenSyncConflictDialog)
+			})
+		}
 	})
 }
 

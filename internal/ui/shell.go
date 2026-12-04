@@ -43,10 +43,10 @@ func rootView(a *state.Browser) func(*ui.Context) {
 			mainStage(a, c, t, p)
 		})
 
-		if !a.Preview.Open && !a.NewFolderOpen && !a.Search.DetailsOpen {
+		if !a.Preview.Open && !a.NewFolderOpen && !a.Search.DetailsOpen && !a.Sync.ConflictDialogOpen {
 			c.OnWindowShortcut(ui.Cmd, ui.KeyF, func() { a.Search.Field.SelectAll(c) })
 		}
-		if !a.Preview.Open && !a.NewFolderOpen && !a.Search.DetailsOpen && !c.FocusTakesText() {
+		if !a.Preview.Open && !a.NewFolderOpen && !a.Search.DetailsOpen && !a.Sync.ConflictDialogOpen && !c.FocusTakesText() {
 			for _, mods := range []ui.Modifiers{ui.Super, ui.Ctrl} {
 				c.OnWindowShortcut(mods, ui.KeyA, a.SelectAll)
 				c.OnWindowShortcut(mods, ui.KeyC, func() { a.CopySelectionToClipboard(c) })
@@ -86,6 +86,7 @@ func rootView(a *state.Browser) func(*ui.Context) {
 		preview.Dialog(a, c, t, p)
 		results.NewFolderDialog(a, c, t, p)
 		results.SearchDialog(a, c, t, p)
+		results.SyncConflictDialog(a, c, t, p)
 	}
 }
 
@@ -206,10 +207,10 @@ func dragTransferBadge(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Pal
 func mainStage(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette) {
 	topInset := a.GalleryTopInset()
 	stage := ui.Box(c).Grow(1).MinWidth(0).FillHeight().Background(p.Canvas).Clip()
-	if dropped := stage.DroppedFiles(); len(dropped) > 0 && !a.Search.DetailsOpen && !a.SystemPhotos.Active {
+	if dropped := stage.DroppedFiles(); len(dropped) > 0 && !a.Search.DetailsOpen && !a.Sync.ConflictDialogOpen && !a.SystemPhotos.Active {
 		a.ImportFilesToActiveFolder(dropped)
 	}
-	dragOver := stage.FileDragOver() && !a.Search.DetailsOpen && !a.SystemPhotos.Active
+	dragOver := stage.FileDragOver() && !a.Search.DetailsOpen && !a.Sync.ConflictDialogOpen && !a.SystemPhotos.Active
 	stage.Children(func() {
 		// Layer 1: Full-bleed gallery or empty state (scrolls right under the Liquid Glass bar)
 		if a.GalleryCount() > 0 {

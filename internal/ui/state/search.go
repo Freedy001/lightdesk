@@ -20,6 +20,7 @@ const (
 	SearchTabLocal = iota
 	SearchTabRemote
 	SearchTabCull
+	SearchTabSync
 	SearchTabEnv
 )
 
@@ -365,13 +366,13 @@ func progressFraction(done, total int) float64 {
 
 func (a *Browser) AnyIndexRingActive() bool {
 	return a.ScanActive() || (a.ModelIndexPhase() != ModelIndexNone && a.Search.ModelIndexActive()) ||
-		a.Search.DownloadingAny() || len(a.Search.BackgroundIndexes()) > 0
+		a.Search.DownloadingAny() || len(a.Search.BackgroundIndexes()) > 0 || a.SyncRingActive()
 }
 
 func (a *Browser) IndexIndicatorVisible() bool {
 	phase := a.ModelIndexPhase()
 	return a.ScanActive() || a.Search.DownloadingAny() || (phase != ModelIndexNone && phase != ModelIndexComplete) ||
-		len(a.Search.BackgroundIndexes()) > 0
+		len(a.Search.BackgroundIndexes()) > 0 || a.SyncIndicatorVisible()
 }
 
 func (s *PhotoSearch) SidebarModelReady() bool { return s.HasModel() && !s.LoadingModel }
@@ -535,6 +536,9 @@ func closeBackend(b search.Backend) {
 func (a *Browser) OpenSearchSettings() {
 	s := &a.Search
 	s.DetailsOpen = true
+	if s.DialogTab == SearchTabSync {
+		a.RefreshSyncDevices()
+	}
 	a.RefreshSearchAssetStatus()
 	a.refreshSearchCacheInfo()
 }

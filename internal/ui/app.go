@@ -45,6 +45,7 @@ func Run() error {
 			cancel()
 		})
 		app.StartPhotoSearch()
+		app.StartCloudSync()
 		app.StartLocalWatch()
 		app.RestoreSource()
 		app.Jobs.Go(func() {
@@ -58,6 +59,7 @@ func Run() error {
 	cancel()
 	app.CloseLocalWatch()
 	app.Jobs.Wait()
+	app.CloseCloudSync()
 	app.ClosePhotoSearch()
 	return err
 }

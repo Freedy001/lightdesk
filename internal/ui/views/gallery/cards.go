@@ -283,6 +283,28 @@ func photoCard(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, po
 					ui.Text(c, format.Duration(photo.Duration)).FontSize(10).TextColor(ui.Hex("#FFFFFF")).SingleLine()
 				})
 			}
+			if syncLabel, transferring, showSync := a.PhotoSyncBadge(photo); showSync {
+				badgeBg := ui.RGBA(18, 18, 22, 0.76)
+				badgeBdr := ui.RGBA(255, 255, 255, 0.18)
+				badgeFg := ui.Hex("#F4F4F5")
+				badgeIcon := icons.Cloud
+				if transferring {
+					badgeBg = ui.RGBA(18, 30, 48, 0.86)
+					badgeBdr = p.Cobalt.Alpha(0.50)
+					badgeFg = ui.Hex("#93C5FD")
+					if syncLabel == "下载中" {
+						badgeIcon = icons.CloudDown
+					} else {
+						badgeIcon = icons.CloudUp
+					}
+				}
+				ui.Row(c).Absolute().Left(6).Top(6).Gap(3.5).AlignItems(ui.Center).
+					Padding(2, 6).Radius(999).PassThrough().
+					Background(badgeBg).Border(1, badgeBdr).Children(func() {
+					ui.Icon(c, badgeIcon).FontSize(10).TextColor(badgeFg)
+					ui.Text(c, syncLabel).FontSize(9.5).FontWeight(600).TextColor(badgeFg).SingleLine()
+				})
+			}
 			if isCollapsedBurst {
 				badgeBg := ui.RGBA(18, 18, 22, 0.76)
 				badgeLabel := fmt.Sprintf("%d 张", len(burst.PhotoIndices))
