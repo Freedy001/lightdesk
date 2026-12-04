@@ -16,9 +16,9 @@ import (
 	"testing"
 	"time"
 
+	"lightdesk/internal/platform"
 	"lightdesk/internal/search"
-	"lightdesk/internal/server"
-	"lightdesk/internal/server/platform"
+	"lightdesk/internal/library"
 )
 
 type searchTestModel struct {
@@ -85,7 +85,7 @@ func TestIndexContinuesAfterSwitchingDirectories(t *testing.T) {
 	first, second := makeSource("first", 3), makeSource("second", 1)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	app := New(ctx, server.New(t.TempDir()))
+	app := New(ctx, library.New(t.TempDir()))
 	model := &blockingIndexModel{
 		searchTestModel: searchTestModel{noRerank: true},
 		blocked:         make(chan struct{}),
@@ -157,7 +157,7 @@ func TestFilterChangeDropsAnOlderSearch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	app := New(t.Context(), server.New(t.TempDir()))
+	app := New(t.Context(), library.New(t.TempDir()))
 	model := searchTestModel{started: make(chan struct{}), release: make(chan struct{})}
 	app.Search.model = model
 	updates := make(chan func(), 32)
@@ -208,16 +208,16 @@ func TestFilterChangeDropsAnOlderSearch(t *testing.T) {
 }
 
 func TestRerankCommitsAfterMarqueeAndPreservesSelection(t *testing.T) {
-	app := New(t.Context(), server.New(t.TempDir()))
-	first := server.Photo{ID: "one", Size: 100, Path: "/photos/one.jpg"}
-	second := server.Photo{ID: "two", Size: 200, Path: "/photos/two.jpg"}
-	app.Photos = []server.Photo{first, second}
+	app := New(t.Context(), library.New(t.TempDir()))
+	first := library.Photo{ID: "one", Size: 100, Path: "/photos/one.jpg"}
+	second := library.Photo{ID: "two", Size: 200, Path: "/photos/two.jpg"}
+	app.Photos = []library.Photo{first, second}
 	app.Search.Submitted = "两张照片"
-	app.applySearchUpdate(search.Update{Stage: search.Recalled, Photos: []server.Photo{first, second}, Total: 2}, false, false)
+	app.applySearchUpdate(search.Update{Stage: search.Recalled, Photos: []library.Photo{first, second}, Total: 2}, false, false)
 	app.SelectPhoto(0, 0)
 	app.Preview.Open, app.Preview.Photo, app.Preview.At = true, 0, 0
 	app.Gallery.Drag = &Marquee{}
-	app.applySearchUpdate(search.Update{Stage: search.Ranked, Photos: []server.Photo{second, first}, Done: 2, Total: 2}, false, false)
+	app.applySearchUpdate(search.Update{Stage: search.Ranked, Photos: []library.Photo{second, first}, Done: 2, Total: 2}, false, false)
 	if !slices.Equal(app.Filtered, []int{0, 1}) {
 		t.Fatal("rerank moved photos during marquee")
 	}
@@ -232,7 +232,7 @@ func TestRerankCommitsAfterMarqueeAndPreservesSelection(t *testing.T) {
 }
 
 func TestSearchSettingsRemoteAndEnvironment(t *testing.T) {
-	app := New(t.Context(), server.New(t.TempDir()))
+	app := New(t.Context(), library.New(t.TempDir()))
 	dir := t.TempDir()
 	if err := app.LoadUserData(dir); err != nil {
 		t.Fatal(err)
@@ -244,13 +244,13 @@ func TestSearchSettingsRemoteAndEnvironment(t *testing.T) {
 	const baseURL = "http://127.0.0.1:8080/v1"
 	s.DraftConfig.Remote.BaseURL = baseURL
 	s.DraftConfig.Remote.EmbedModel = "photo-embedding-test"
-	s.DialogTab = SearchTabRemote
+	app.Settings.Tab = SettingsTabRemote
 	app.ApplyRemoteSettings()
 	if !s.SidebarModelReady() || s.Config.Mode != search.ModeRemote || s.Config.Remote.BaseURL != baseURL {
 		t.Fatalf("remote backend failed to activate: err=%q", s.ModelErr)
 	}
 	model := s.model
-	s.DialogTab = SearchTabEnv
+	app.Settings.Tab = SettingsTabEnv
 	app.SetMirror(search.MirrorHuggingFace)
 	s.DraftConfig.HFToken = " token-fixture "
 	app.PersistSearchPreferences()
@@ -273,7 +273,7 @@ func TestSearchSettingsRemoteAndEnvironment(t *testing.T) {
 }
 
 func TestSearchSlotUploadRemovalAndTokenValidation(t *testing.T) {
-	app := New(t.Context(), server.New(t.TempDir()))
+	app := New(t.Context(), library.New(t.TempDir()))
 	dir := t.TempDir()
 	if err := app.LoadUserData(dir); err != nil {
 		t.Fatal(err)
@@ -348,7 +348,7 @@ func TestSearchSlotUploadRemovalAndTokenValidation(t *testing.T) {
 	app.FillSampleModelRepo()
 	app.SetMirror(search.MirrorHuggingFace)
 	app.StartCustomDownload()
-	if !s.DetailsOpen || !s.DownloadPanelOpen || s.DownloadTarget != search.SlotRerank ||
+	if !app.Settings.Open || !s.DownloadPanelOpen || s.DownloadTarget != search.SlotRerank ||
 		s.DownloadInput == "" || s.HFTokenErr != search.HFTokenRequiredMessage || s.DownloadingAny() {
 		t.Fatalf("download panel or token validation state incorrect: %+v", s.Downloads)
 	}
@@ -359,7 +359,7 @@ func TestSearchSlotUploadRemovalAndTokenValidation(t *testing.T) {
 }
 
 func TestSearchStateIgnoresLegacyStoragePath(t *testing.T) {
-	app := New(t.Context(), server.New(t.TempDir()))
+	app := New(t.Context(), library.New(t.TempDir()))
 	dir := t.TempDir()
 	if err := app.LoadUserData(dir); err != nil {
 		t.Fatal(err)
@@ -379,7 +379,7 @@ func TestSearchStateIgnoresLegacyStoragePath(t *testing.T) {
 }
 
 func TestImmediateRerankSlotChangesKeepActiveIndex(t *testing.T) {
-	app := New(t.Context(), server.New(t.TempDir()))
+	app := New(t.Context(), library.New(t.TempDir()))
 	dir := t.TempDir()
 	if err := app.LoadUserData(dir); err != nil {
 		t.Fatal(err)
@@ -457,7 +457,7 @@ func TestImmediateRerankSlotChangesKeepActiveIndex(t *testing.T) {
 }
 
 func TestIndexRingsAndGalleryInsets(t *testing.T) {
-	app := New(t.Context(), server.New(t.TempDir()))
+	app := New(t.Context(), library.New(t.TempDir()))
 	s := &app.Search
 	if app.AnyIndexRingActive() || s.ModelIndexActive() || s.SidebarModelReady() {
 		t.Fatal("new state must have neither progress ring")
@@ -466,11 +466,11 @@ func TestIndexRingsAndGalleryInsets(t *testing.T) {
 		t.Fatal("unexpected gallery geometry")
 	}
 	app.Task = "扫描照片"
-	app.Progress = server.Progress{Phase: "正在读取目录"}
+	app.Progress = library.Progress{Phase: "正在读取目录"}
 	if !app.ScanActive() || app.ScanFraction() != 0 || app.ScanProgressText() != "正在读取目录" || !app.AnyIndexRingActive() {
 		t.Fatal("indeterminate photo scan progress should be visible")
 	}
-	app.Progress = server.Progress{Done: 3, Total: 10}
+	app.Progress = library.Progress{Done: 3, Total: 10}
 	if app.ScanFraction() != 0.3 || app.ScanProgressText() != "已扫描 3 / 10" {
 		t.Fatal("photo scan progress should reflect scan counts")
 	}
@@ -525,7 +525,7 @@ func TestIndexRingsAndGalleryInsets(t *testing.T) {
 }
 
 func TestMemoryPressurePauseAndIndexLifecyclePhases(t *testing.T) {
-	app := New(t.Context(), server.New(t.TempDir()))
+	app := New(t.Context(), library.New(t.TempDir()))
 	s := &app.Search
 	s.model = searchTestModel{started: make(chan struct{}), release: make(chan struct{})}
 
@@ -615,7 +615,7 @@ func TestManualIndexingContinuesThroughMemoryPressure(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	app := New(ctx, server.New(t.TempDir()))
+	app := New(ctx, library.New(t.TempDir()))
 	model := &blockingIndexModel{
 		searchTestModel: searchTestModel{noRerank: true},
 		blocked:         make(chan struct{}),

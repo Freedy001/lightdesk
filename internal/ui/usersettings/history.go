@@ -1,7 +1,6 @@
 package usersettings
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,15 +15,11 @@ type SourceHistory struct {
 
 func ReadSourceHistory(file string) (SourceHistory, error) {
 	history := SourceHistory{File: file}
-	data, err := os.ReadFile(file)
-	if os.IsNotExist(err) {
-		return history, nil
-	}
-	if err != nil {
-		return history, err
-	}
 	var paths []string
-	if err := json.Unmarshal(data, &paths); err != nil {
+	if err := ReadJSON(file, &paths); err != nil {
+		if os.IsNotExist(err) {
+			return history, nil
+		}
 		return history, err
 	}
 	for _, path := range paths {
@@ -51,9 +46,5 @@ func (h *SourceHistory) Record(path string) error {
 	if h.File == "" {
 		return nil
 	}
-	data, err := json.Marshal(h.Paths)
-	if err != nil {
-		return err
-	}
-	return WriteFile(h.File, append(data, '\n'))
+	return WriteJSON(h.File, h.Paths, "")
 }

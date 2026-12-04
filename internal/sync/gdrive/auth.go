@@ -57,8 +57,12 @@ func HasDefaultCredentials() bool {
 	return strings.TrimSpace(DefaultClientID) != ""
 }
 
-func resolveCredentials(id, secret string) (string, string) {
+func (p *Provider) ResolveCredentials(id, secret string) (string, string) {
 	return ResolveCredentials(id, secret)
+}
+
+func (p *Provider) HasDefaultCredentials() bool {
+	return HasDefaultCredentials()
 }
 
 func openBrowser(link string) error {

@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"lightdesk/internal/server/platform"
+	"lightdesk/internal/platform"
 )
 
 func TestModelPayloadsAndResultMapping(t *testing.T) {

@@ -4,7 +4,7 @@ import (
 	"context"
 	"path/filepath"
 
-	"lightdesk/internal/server"
+	"lightdesk/internal/library"
 )
 
 type FolderRenameEdit struct {
@@ -13,7 +13,7 @@ type FolderRenameEdit struct {
 }
 
 func (a *Browser) CanRenameFolder(folder string) bool {
-	return folder != "" && filepath.Dir(folder) != folder && !a.SystemPhotos.Active && a.Root != "" &&
+	return folder != "" && filepath.Dir(folder) != folder && a.SourceCaps().MutableFiles && a.Root != "" &&
 		a.Lib != nil && a.Update != nil && a.Task == "" && !a.Picking && a.fileOpsPending == 0 && a.Gallery.Drag == nil
 }
 
@@ -46,7 +46,7 @@ func (a *Browser) ConfirmFolderRename() {
 	edit.Saving, edit.Error = true, ""
 	a.suspendSearchForScan()
 	a.Search.photoIndexState.stop()
-	a.runTask("重命名文件夹", func(ctx context.Context, _ func(server.Progress)) func() {
+	a.runTask("重命名文件夹", func(ctx context.Context, _ func(library.Progress)) func() {
 		rename, err := a.Lib.RenameFolder(ctx, folder, name)
 		return func() {
 			defer a.finishSearchScan(true)
@@ -66,11 +66,11 @@ func (a *Browser) ConfirmFolderRename() {
 	})
 }
 
-func (a *Browser) applyFolderRename(rename server.FolderRename) {
+func (a *Browser) applyFolderRename(rename library.FolderRename) {
 	previousRoot := a.Root
 	a.Root = rename.Root
 	a.Folders.applyRename(previousRoot, rename)
-	a.rebaseFolderUndo(rename)
+	a.UndoHistory.rebaseFolders(rename)
 	if len(rename.Moved) > 0 {
 		if target := a.Search.SimilarPhoto; target != nil {
 			for _, move := range rename.Moved {
@@ -103,32 +103,5 @@ func (a *Browser) applyFolderRename(rename server.FolderRename) {
 	}
 	if a.Root != previousRoot {
 		a.watchLocalRoot(a.Root)
-	}
-}
-
-func (a *Browser) rebaseFolderUndo(rename server.FolderRename) {
-	ids := make(map[string]string, len(rename.Moved))
-	for _, moved := range rename.Moved {
-		ids[moved.OldID] = moved.Photo.ID
-	}
-	for i := range a.UndoStack {
-		entry := &a.UndoStack[i]
-		entry.Folder = rename.Path(entry.Folder)
-		for j := range entry.Subfolders {
-			entry.Subfolders[j] = rename.Path(entry.Subfolders[j])
-		}
-		for j := range entry.Photos {
-			entry.Photos[j].Path = rename.Path(entry.Photos[j].Path)
-		}
-		for j := range entry.Trashed {
-			entry.Trashed[j].Photo.Path = rename.Path(entry.Trashed[j].Photo.Path)
-		}
-		for j := range entry.Moved {
-			moved := &entry.Moved[j]
-			moved.FromDir = rename.Path(moved.FromDir)
-			if id := ids[moved.PhotoID]; id != "" {
-				moved.PhotoID = id
-			}
-		}
 	}
 }

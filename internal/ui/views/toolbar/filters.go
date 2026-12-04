@@ -6,8 +6,8 @@ import (
 
 	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
-	"lightdesk/internal/server"
-	"lightdesk/internal/server/platform"
+	"lightdesk/internal/platform"
+	"lightdesk/internal/library"
 	"lightdesk/internal/ui/icons"
 	"lightdesk/internal/ui/state"
 	"lightdesk/internal/ui/theme"
@@ -69,7 +69,7 @@ func contentSearch(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette
 	inlineSearchChip(a, c, t, p, compact)
 }
 
-func similarSearchTag(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, ref server.Photo, minWidth float32, compact bool) {
+func similarSearchTag(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, ref library.Photo, minWidth float32, compact bool) {
 	prefix := "相似于 "
 	if compact {
 		prefix = "相似 "
@@ -109,7 +109,7 @@ func FormatSegments(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palett
 		label string
 	}
 	options := []option{{state.AllPhotos, "全部"}, {state.RawPhotos, "RAW"}, {state.NonRawPhotos, "照片"}}
-	if a.SystemPhotos.Active {
+	if !a.SourceCaps().SupportsRAW {
 		options = []option{{state.AllPhotos, "全部"}, {state.NonRawPhotos, "照片"}}
 	}
 	if platform.SupportsNativeMedia {

@@ -192,7 +192,7 @@ func pointer(a *state.Browser, layout state.Layout, ev ui.InputEvent) bool {
 			if a.Folders != nil {
 				a.Folders.DropTarget = ""
 			}
-		} else if d.Transferring || (!a.SystemPhotos.Active && d.StartedOnSelected && a.Task == "" && !a.Picking && ev.X < 0) {
+		} else if d.Transferring || (a.SourceCaps().SupportsDragOut && d.StartedOnSelected && a.Task == "" && !a.Picking && ev.X < 0) {
 			if !d.Transferring {
 				beginPhotoTransfer(a, d, layout, ev.Time)
 			}
@@ -251,7 +251,7 @@ func pointer(a *state.Browser, layout state.Layout, ev ui.InputEvent) bool {
 
 func updateDragHold(a *state.Browser, c *ui.Context, layout state.Layout) {
 	d := a.Gallery.Drag
-	if a.SystemPhotos.Active || d == nil || !d.StartedOnSelected || d.Moved || d.Transferring || a.Task != "" || a.Picking {
+	if !a.SourceCaps().SupportsDragOut || d == nil || !d.StartedOnSelected || d.Moved || d.Transferring || a.Task != "" || a.Picking {
 		return
 	}
 	if d.PressTime.IsZero() {
@@ -446,7 +446,7 @@ func chooseByKey(a *state.Browser, pos int, mods ui.Modifiers, layout state.Layo
 
 func galleryContextMenu(a *state.Browser, c *ui.Context, el ui.Element) {
 	el.ContextMenu(func(m *ui.Menu) {
-		if a.SystemPhotos.Active {
+		if !a.SourceCaps().MutableFiles {
 			if m.Item("全选").Shortcut(ui.Cmd, ui.KeyA).Disabled(a.GalleryCount() == 0).Chosen() {
 				a.SelectAll()
 			}

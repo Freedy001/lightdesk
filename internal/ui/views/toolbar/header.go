@@ -13,10 +13,8 @@ import (
 )
 
 func stageTitle(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, compact bool) {
-	title := "照片资料库"
-	if a.SystemPhotos.Active {
-		title = a.SystemAlbumTitle()
-	}
+	source := a.SourceDisplay()
+	title := source.Title
 	folder := a.ActiveFolder()
 	if folder != "" {
 		title = filepath.Base(folder)
@@ -49,7 +47,7 @@ func stageTitle(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, c
 		titleSize = 14.5
 		slotW = 114
 	}
-	if !a.SystemPhotos.Active {
+	if !source.KeepTitleWidth {
 		winW, _ := c.Size()
 		// Leave room for the format filters, search, and view controls.
 		reserve := float32(980)

@@ -8,10 +8,28 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
-	"lightdesk/internal/server"
+	"lightdesk/internal/library"
+	ldsync "lightdesk/internal/sync"
+	"lightdesk/internal/sync/gdrive"
 	"lightdesk/internal/ui/state"
 	"lightdesk/internal/ui/usersettings"
 )
+
+func newBrowser(ctx context.Context, lib *library.Library) *state.Browser {
+	app := state.New(ctx, lib)
+	app.Sync.ProviderFactory = defaultSyncProvider
+	return app
+}
+
+func defaultSyncProvider(cfg ldsync.Config, tokenFile string) ldsync.RemoteProvider {
+	return gdrive.NewProvider(gdrive.Options{
+		ClientID:     cfg.OAuthClientID,
+		ClientSecret: cfg.OAuthClientSecret,
+		TokenFile:    tokenFile,
+		UseKeychain:  true,
+		Proxy:        cfg.Proxy,
+	})
+}
 
 // Run opens the photo browser and waits for its background jobs on exit.
 func Run() error {
@@ -21,7 +39,7 @@ func Run() error {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	app := state.New(ctx, server.New(filepath.Join(dir, "cache")))
+	app := newBrowser(ctx, library.New(filepath.Join(dir, "cache")))
 	mygo.App.SetName(state.AppName)
 	mygo.App.SetPath(mygo.PathUserData, dir)
 	if err := app.LoadUserData(dir); err != nil {
@@ -49,7 +67,7 @@ func Run() error {
 		app.StartLocalWatch()
 		app.RestoreSource()
 		app.Jobs.Go(func() {
-			cutoff := time.Now().AddDate(0, 0, -server.CacheRetentionDays)
+			cutoff := time.Now().AddDate(0, 0, -library.CacheRetentionDays)
 			if err := app.Lib.PruneCache(ctx, cutoff); err != nil && ctx.Err() == nil {
 				app.Update(func() { app.Status = "缓存清理未完成：" + err.Error() })
 			}

@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"lightdesk/internal/server"
+	"lightdesk/internal/library"
 )
 
 func TestConfig(t *testing.T) {
@@ -164,10 +164,10 @@ func TestDHashAndAnalyzeImage(t *testing.T) {
 func TestGroupPhotosAndRank(t *testing.T) {
 	// Adjacent photos with similar dHash group together regardless of time gap;
 	// photos with distinct dHash or missing hash stay separate.
-	photos := []server.Photo{
+	photos := []library.Photo{
 		{ID: "a", Taken: "2026-12-02 12:00:00"},
 		{ID: "b", Taken: "2026-12-02 12:15:30"}, // 15 minutes later, still visually similar to a
-		{ID: "video", Taken: "2026-12-02 12:15:31", Kind: server.VideoKind},
+		{ID: "video", Taken: "2026-12-02 12:15:31", Kind: library.VideoKind},
 		{ID: "c", Taken: "2026-12-02 12:15:32"},
 		{ID: "d", Taken: "2026-12-02 12:15:33"},
 		{ID: "e", Taken: "2026-12-02 12:15:34"}, // unhashed: must NOT blindly merge with d

@@ -7,14 +7,14 @@ import (
 
 	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
-	"lightdesk/internal/server"
+	"lightdesk/internal/library"
 	"lightdesk/internal/ui/format"
 	"lightdesk/internal/ui/icons"
 	"lightdesk/internal/ui/state"
 	"lightdesk/internal/ui/theme"
 )
 
-func shortPhotoTime(photo server.Photo) string {
+func shortPhotoTime(photo library.Photo) string {
 	if len(photo.Taken) >= 16 {
 		return photo.Taken[:16]
 	}
@@ -24,7 +24,7 @@ func shortPhotoTime(photo server.Photo) string {
 	return photo.Name
 }
 
-func topChrome(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, s loupeStyle, photo server.Photo, winW float32, showTop bool) {
+func topChrome(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, s loupeStyle, photo library.Photo, winW float32, showTop bool) {
 	bar := c.TitleBar()
 	leftSafe := max(bar.Left+10, 88)
 	rightSafe := max(bar.Right+10, 88)
@@ -187,7 +187,7 @@ func topOrbButton(c *ui.Context, t *ui.Theme, s loupeStyle, key string, ic *ui.S
 		})
 }
 
-func metaPopover(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, s loupeStyle, photo server.Photo, anchor ui.Element, winW float32) {
+func metaPopover(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, s loupeStyle, photo library.Photo, anchor ui.Element, winW float32) {
 	popW := float32(318)
 	if winW > 0 {
 		popW = min(popW, max(float32(220), winW-24))
@@ -257,7 +257,7 @@ func metaPopover(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, 
 	})
 }
 
-func formatDimensions(a *state.Browser, photo server.Photo) string {
+func formatDimensions(a *state.Browser, photo library.Photo) string {
 	var w, h int
 	var fps float64
 	if d, ok := a.PreviewDetails(photo.ID); ok {

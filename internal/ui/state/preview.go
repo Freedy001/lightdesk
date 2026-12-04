@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"lightdesk/internal/server"
+	"lightdesk/internal/library"
 	"lightdesk/internal/ui/thumbnails"
 )
 
@@ -38,13 +38,13 @@ func ThumbnailTargetSide(cardWidth, displayScale float32) int {
 	case need <= 384:
 		return 384
 	default:
-		return server.GridThumbnailCacheSide
+		return library.GridThumbnailCacheSide
 	}
 }
 
 func (a *Browser) thumbnailWorkers() int {
-	if a.SystemPhotos.Active {
-		return 4
+	if limit := a.SourceCaps().ThumbnailWorkerLimit; limit > 0 {
+		return limit
 	}
 	cpus := runtime.NumCPU()
 	if a.Task == "扫描照片" {
@@ -62,7 +62,7 @@ func (a *Browser) RequestThumbnails(visible []int) {
 		a.SuspendSystemThumbnails()
 		return
 	}
-	photos := make([]server.Photo, len(visible))
+	photos := make([]library.Photo, len(visible))
 	for i, idx := range visible {
 		photos[i] = a.Photos[idx]
 	}
@@ -82,7 +82,7 @@ func (a *Browser) RequestGalleryThumbnails(start, ready int, layout Layout) {
 		return
 	}
 	visibleCount := ready - start
-	visible := make([]server.Photo, 0, visibleCount)
+	visible := make([]library.Photo, 0, visibleCount)
 	for i := range visibleCount {
 		if it, ok := a.GalleryItemAt(start + i); ok {
 			visible = append(visible, a.Photos[it.PhotoIdx])
@@ -94,7 +94,7 @@ func (a *Browser) RequestGalleryThumbnails(start, ready int, layout Layout) {
 	}
 
 	targetSide := ThumbnailTargetSide(layout.W, a.Gallery.DisplayScale)
-	if a.SystemPhotos.Active {
+	if !a.SourceCaps().SupportsPrefetch {
 		a.Thumbnails.RequestGrid(visible, nil, targetSide, a.thumbnailWorkers(), a.Lib, a.Update)
 		return
 	}
@@ -113,7 +113,7 @@ func (a *Browser) RequestGalleryThumbnails(start, ready int, layout Layout) {
 		belowEnd = min(total, ready+behindCount)
 	}
 
-	prefetch := make([]server.Photo, 0, (belowEnd-belowStart)+(aboveEnd-aboveStart))
+	prefetch := make([]library.Photo, 0, (belowEnd-belowStart)+(aboveEnd-aboveStart))
 	appendBelow := func() {
 		for pos := belowStart; pos < belowEnd; pos++ {
 			if it, ok := a.GalleryItemAt(pos); ok {
@@ -140,7 +140,7 @@ func (a *Browser) RequestGalleryThumbnails(start, ready int, layout Layout) {
 }
 
 func (a *Browser) SuspendSystemThumbnails() {
-	if a.SystemPhotos.Active {
+	if a.SourceCaps().SuspendThumbnailsForPreview {
 		a.suspendThumbnailQueue()
 	}
 }
@@ -163,7 +163,7 @@ func (a *Browser) ensurePreviewRuntime() {
 		a.Preview.prefetching = make(map[string]bool)
 	}
 	if a.Preview.details == nil {
-		a.Preview.details = make(map[string]server.PhotoDetails)
+		a.Preview.details = make(map[string]library.PhotoDetails)
 	}
 	if a.Preview.detailsLoading == nil {
 		a.Preview.detailsLoading = make(map[string]bool)
@@ -236,7 +236,7 @@ func (a *Browser) ResetPreviewCache() {
 	}
 	a.Preview.cache = make(map[string]previewCacheItem)
 	a.Preview.prefetching = make(map[string]bool)
-	a.Preview.details = make(map[string]server.PhotoDetails)
+	a.Preview.details = make(map[string]library.PhotoDetails)
 	a.Preview.detailsLoading = make(map[string]bool)
 }
 
@@ -258,7 +258,7 @@ func (a *Browser) OpenPreview(i, pos int) {
 
 	photo := a.Photos[i]
 	id := photo.ID
-	if photo.IsVideo() || a.SystemPhotos.Active {
+	if photo.IsVideo() || a.SourceCaps().SuspendThumbnailsForPreview {
 		a.suspendThumbnailQueue()
 	}
 	a.Preview.Placeholder = a.Thumbnails.Bitmap(id)
@@ -313,7 +313,7 @@ func (a *Browser) OpenPreview(i, pos int) {
 	}()
 }
 
-func (a *Browser) readPhotoBitmap(ctx context.Context, photo server.Photo, side int) (*ui.Bitmap, error) {
+func (a *Browser) readPhotoBitmap(ctx context.Context, photo library.Photo, side int) (*ui.Bitmap, error) {
 	if photo.AssetID != "" {
 		return thumbnails.ReadSystemBitmap(ctx, photo.AssetID, side, a.reportCloudProgress(ctx))
 	}
@@ -350,7 +350,7 @@ func (a *Browser) RetryPreview() {
 }
 
 func (a *Browser) prefetchAdjacent(pos int) {
-	if a.SystemPhotos.Active || a.Lib == nil || a.Update == nil || !a.Preview.Open {
+	if !a.SourceCaps().SupportsPrefetch || a.Lib == nil || a.Update == nil || !a.Preview.Open {
 		return
 	}
 	if a.Preview.prefetchCancel != nil {
@@ -606,7 +606,7 @@ func (a *Browser) HandlePreviewEscape(now time.Time) {
 }
 
 // PreviewDetails returns cached technical metadata for photo ID, if loaded.
-func (a *Browser) PreviewDetails(id string) (server.PhotoDetails, bool) {
+func (a *Browser) PreviewDetails(id string) (library.PhotoDetails, bool) {
 	d, ok := a.Preview.details[id]
 	return d, ok
 }
@@ -655,10 +655,10 @@ func (a *Browser) RequestFilmstripThumbnails(indices []int) {
 	if !a.Preview.Open || !a.Preview.FilmstripOpen || len(indices) == 0 || a.Update == nil {
 		return
 	}
-	if !a.SystemPhotos.Active && a.Lib == nil {
+	if a.SourceCaps().HasFilePaths && a.Lib == nil {
 		return
 	}
-	photos := make([]server.Photo, 0, len(indices))
+	photos := make([]library.Photo, 0, len(indices))
 	for _, idx := range indices {
 		if idx >= 0 && idx < len(a.Photos) {
 			photos = append(photos, a.Photos[idx])

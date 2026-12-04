@@ -23,7 +23,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"lightdesk/internal/server/platform"
+	"lightdesk/internal/platform"
 )
 
 const (
@@ -111,6 +111,9 @@ func (r *Runtime) Dimensions() int      { return r.cfg.Dimensions }
 func (r *Runtime) EmbedSide() int       { return r.cfg.EmbedSide }
 func (r *Runtime) RerankSide() int      { return r.cfg.RerankSide }
 func (r *Runtime) SupportsRerank() bool { return r.rerankOn.Load() }
+
+// RerankTimeout leaves the overall deadline to the caller. invoke bounds each batch.
+func (r *Runtime) RerankTimeout() time.Duration { return 0 }
 
 // ReconfigureRerank updates the optional reranker without replacing the embedding process or index.
 func (r *Runtime) ReconfigureRerank(ctx context.Context, runtimeRoot, modelsDir string, enabled bool, spec LocalModelSpec) error {

@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"lightdesk/internal/server"
-	"lightdesk/internal/server/platform"
+	"lightdesk/internal/platform"
+	"lightdesk/internal/library"
 )
 
 func TestRestoreAndSwitchRecentSources(t *testing.T) {
@@ -28,7 +28,7 @@ func TestRestoreAndSwitchRecentSources(t *testing.T) {
 	updates := make(chan func(), 16)
 	newSession := func() *state.Browser {
 		t.Helper()
-		a := state.New(t.Context(), server.New(t.TempDir()))
+		a := state.New(t.Context(), library.New(t.TempDir()))
 		a.Update = func(fn func()) { updates <- fn }
 		a.History, err = usersettings.ReadSourceHistory(file)
 		if err != nil {

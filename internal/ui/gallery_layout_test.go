@@ -11,17 +11,17 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"lightdesk/internal/server"
+	"lightdesk/internal/library"
 	"lightdesk/internal/ui/state"
 )
 
 func TestGalleryLayoutToggleCropsThumbnailsAndKeepsPreview(t *testing.T) {
 	a := state.New(t.Context(), nil)
-	photos := []server.Photo{
+	photos := []library.Photo{
 		{ID: "wide", Name: "wide.png", Taken: "2026-12-01 12:01:00", Kind: "PNG", Size: 2_831_155},
 		{ID: "tall", Name: "tall.png", Taken: "2026-12-01 12:00:00", Kind: "PNG"},
 	}
-	a.SetLibrary(server.Result{Root: "/photos", Photos: photos})
+	a.SetLibrary(library.Result{Root: "/photos", Photos: photos})
 	edge, middle := color.RGBA{R: 196, A: 255}, color.RGBA{G: 180, A: 255}
 	for i, bounds := range []image.Rectangle{image.Rect(0, 0, 90, 30), image.Rect(0, 0, 30, 90)} {
 		img := image.NewRGBA(bounds)
@@ -140,12 +140,12 @@ func TestGalleryLayoutToggleCropsThumbnailsAndKeepsPreview(t *testing.T) {
 
 func TestGalleryCompactSquaresKeepScrollbarClearOfCards(t *testing.T) {
 	a := state.New(t.Context(), nil)
-	photos := make([]server.Photo, 24)
+	photos := make([]library.Photo, 24)
 	for i := range photos {
 		name := fmt.Sprintf("photo-%02d.png", i)
-		photos[i] = server.Photo{ID: name, Name: name, Kind: "PNG"}
+		photos[i] = library.Photo{ID: name, Name: name, Kind: "PNG"}
 	}
-	a.SetLibrary(server.Result{Root: "/photos", Photos: photos})
+	a.SetLibrary(library.Result{Root: "/photos", Photos: photos})
 	const width = 860
 	tt := ui.NewTesterWith(rootView(a), width, 640, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
 	if err := tt.Click("紧凑正方形"); err != nil {

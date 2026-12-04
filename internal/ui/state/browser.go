@@ -7,8 +7,8 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
-	"lightdesk/internal/server"
-	"lightdesk/internal/server/platform"
+	"lightdesk/internal/platform"
+	"lightdesk/internal/library"
 	"lightdesk/internal/ui/copyqueue"
 	"lightdesk/internal/ui/theme"
 	"lightdesk/internal/ui/thumbnails"
@@ -134,7 +134,7 @@ type PreviewState struct {
 	prefetchSlot   chan struct{}
 	cache          map[string]previewCacheItem
 	prefetching    map[string]bool
-	details        map[string]server.PhotoDetails
+	details        map[string]library.PhotoDetails
 	detailsLoading map[string]bool
 	cacheClock     uint64
 }
@@ -148,13 +148,13 @@ type previewCacheItem struct {
 // Browser holds the shared application state across all UI modules.
 type Browser struct {
 	Ctx    context.Context
-	Lib    *server.Library
+	Lib    *library.Library
 	Window *mygo.Window
 	Update func(func())
 	Jobs   sync.WaitGroup
 
 	Root       string
-	Photos     []server.Photo
+	Photos     []library.Photo
 	Dates      []DateGroup
 	dateCounts map[string]int
 	TotalBytes int64
@@ -165,6 +165,7 @@ type Browser struct {
 
 	SystemPhotos   SystemPhotosState
 	Search         PhotoSearch
+	Settings       SettingsSheetState
 	Cull           CullState
 	Sync           SyncState
 	localWatch     localWatchState
@@ -177,7 +178,7 @@ type Browser struct {
 	TileWidth      float64
 	Filtered       []int
 	filterScratch  []int
-	ScanWaiting    []server.Photo
+	ScanWaiting    []library.Photo
 	ScanTotal      int
 	Selected       map[int]uint64
 	selectionSeq   uint64
@@ -187,7 +188,7 @@ type Browser struct {
 
 	Picking        bool
 	Task           string
-	Progress       server.Progress
+	Progress       library.Progress
 	cancel         context.CancelFunc
 	Stopping       bool
 	fileOpsPending int
@@ -202,7 +203,7 @@ type Browser struct {
 	NewFolderErr      string
 	FolderRenameField ui.Handle
 
-	UndoStack []UndoEntry
+	UndoHistory UndoManager
 
 	Preview PreviewState
 
@@ -212,14 +213,14 @@ type Browser struct {
 }
 
 // New initializes a Browser bound to lib.
-func New(ctx context.Context, lib *server.Library) *Browser {
+func New(ctx context.Context, lib *library.Library) *Browser {
 	return &Browser{
 		Ctx:       ctx,
 		Lib:       lib,
 		Search:    newPhotoSearch(lib),
 		Cull:      newCullState(),
 		Sync:      newSyncState(),
-		Exiftool:  server.Exiftool() != "",
+		Exiftool:  library.Exiftool() != "",
 		TileWidth: 190,
 		Order:     "最新优先",
 		Folders:   NewFolderNavigation("", nil),

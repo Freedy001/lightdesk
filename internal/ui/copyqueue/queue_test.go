@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"lightdesk/internal/server"
+	"lightdesk/internal/library"
 )
 
 func TestCopyRemainingTimeIncludesAppendedBytes(t *testing.T) {
@@ -12,8 +12,8 @@ func TestCopyRemainingTimeIncludesAppendedBytes(t *testing.T) {
 		Started:      time.Now(),
 		TotalBytes:   1200,
 		SettledBytes: 100,
-		Result:       server.CopyResult{Transferred: 100},
-		Progress:     server.Progress{BytesDone: 200, Transferred: 200},
+		Result:       library.CopyResult{Transferred: 100},
+		Progress:     library.Progress{BytesDone: 200, Transferred: 200},
 	}
 	now := q.Started.Add(3 * time.Second)
 	if got := q.RemainingTime(now); got != "剩余约 9 秒" {

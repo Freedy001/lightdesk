@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo"
+	"lightdesk/internal/cull"
 	"lightdesk/internal/search"
 	"lightdesk/internal/ui/theme"
 	"lightdesk/internal/ui/usersettings"
@@ -27,6 +28,19 @@ func (a *Browser) LoadUserData(dir string) error {
 	a.Theme, themeErr = theme.ReadMode(a.themeFile)
 	a.History, historyErr = usersettings.ReadSourceHistory(filepath.Join(dir, "source-history.json"))
 	return errors.Join(themeErr, historyErr, a.loadGalleryLayout(), a.loadCullConfig(), a.loadSyncConfig())
+}
+
+func (a *Browser) loadCullConfig() error {
+	cfg := cull.DefaultConfig()
+	if a.Cull.configFile != "" {
+		if err := usersettings.ReadJSON(a.Cull.configFile, &cfg); err != nil && !errors.Is(err, os.ErrNotExist) {
+			a.Cull.Config = cull.DefaultConfig()
+			return err
+		}
+	}
+	cfg.Normalize()
+	a.Cull.Config = cfg
+	return nil
 }
 
 func (a *Browser) loadGalleryLayout() error {

@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/egoist/mygo"
-	"lightdesk/internal/server"
-	"lightdesk/internal/ui/format"
 	"os"
 	"sync"
 	"time"
+
+	"github.com/egoist/mygo"
+	"lightdesk/internal/fswatch"
+	"lightdesk/internal/library"
+	"lightdesk/internal/ui/format"
 )
 
 func (a *Browser) PickFolder(source bool, onDestination func()) {
@@ -63,13 +65,13 @@ func (a *Browser) Scan(root string) {
 	a.suspendSearchForScan()
 	var pending struct {
 		sync.Mutex
-		photos      []server.Photo
+		photos      []library.Photo
 		directories []string
 		total       int
 		posted      bool
 	}
 	var rollback func()
-	publish := func(update server.ScanUpdate) {
+	publish := func(update library.ScanUpdate) {
 		pending.Lock()
 		pending.photos = append(pending.photos, update.Photos...)
 		if update.Directories != nil {
@@ -92,7 +94,7 @@ func (a *Browser) Scan(root string) {
 			}
 			if rollback == nil {
 				rollback = a.SnapshotLibrary()
-				a.SetLibrary(server.Result{Root: update.Root})
+				a.SetLibrary(library.Result{Root: update.Root})
 			}
 			if directories != nil {
 				a.Folders.SetDirectories(a.Root, directories)
@@ -100,16 +102,32 @@ func (a *Browser) Scan(root string) {
 			a.ScanTotal = max(0, total)
 			a.AppendScanPhotos(batch)
 			if total >= 0 {
-				a.Progress = server.Progress{Phase: "读取拍摄日期", Done: len(a.Photos) + len(a.ScanWaiting), Total: total}
+				a.Progress = library.Progress{Phase: "读取拍摄日期", Done: len(a.Photos) + len(a.ScanWaiting), Total: total}
 			}
 		})
 	}
-	a.runTask("扫描照片", func(ctx context.Context, report func(server.Progress)) func() {
-		result, err := a.Lib.ScanWithUpdates(ctx, root, func(p server.Progress) {
+	var watcher *fswatch.Watcher
+	watchedRoot := ""
+	if a.localWatch.enabled {
+		watcher = a.newLocalWatcher()
+		if a.localWatch.cancel != nil {
+			watchedRoot = a.localWatch.root
+		}
+	}
+	a.runTask("扫描照片", func(ctx context.Context, report func(library.Progress)) func() {
+		result, err := a.Lib.ScanWithUpdates(ctx, root, func(p library.Progress) {
 			if p.Total == 0 {
 				report(p)
 			}
 		}, publish)
+		var prepared *fswatch.Watcher
+		if err == nil && watcher != nil && result.Root != watchedRoot {
+			// Establish the baseline before publishing completion so the watcher
+			// can see changes made immediately after the scan completes.
+			watcher.SetRoots(map[string]string{result.Root: result.Root})
+			watcher.RefreshBaseline(result.Root)
+			prepared = watcher
+		}
 		return func() {
 			defer a.finishSearchScan(false)
 			a.ScanTotal = 0
@@ -135,22 +153,22 @@ func (a *Browser) Scan(root string) {
 			if err := a.History.Record(result.Root); err != nil {
 				a.Status += " · 无法保存目录历史"
 			}
-			a.watchLocalRoot(a.Root)
+			a.startLocalRootWatch(a.Root, prepared)
 		}
 	})
 }
 
-func (a *Browser) runTask(phase string, run func(context.Context, func(server.Progress)) func()) {
+func (a *Browser) runTask(phase string, run func(context.Context, func(library.Progress)) func()) {
 	if a.Task != "" || a.Picking {
 		return
 	}
 	ctx, cancel := context.WithCancel(a.Ctx)
 	a.Task, a.cancel, a.Stopping = phase, cancel, false
-	a.Progress, a.Status = server.Progress{Phase: phase}, ""
+	a.Progress, a.Status = library.Progress{Phase: phase}, ""
 	a.Jobs.Go(func() {
 		defer cancel()
 		var last time.Time
-		finish := run(ctx, func(p server.Progress) {
+		finish := run(ctx, func(p library.Progress) {
 			now := time.Now()
 			if now.Sub(last) >= 60*time.Millisecond {
 				last = now

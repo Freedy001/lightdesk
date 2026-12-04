@@ -11,7 +11,7 @@ import (
 
 	"golang.org/x/image/draw"
 
-	"lightdesk/internal/server"
+	"lightdesk/internal/library"
 )
 
 type FrameScore struct {
@@ -141,7 +141,7 @@ func AnalyzeJPEG(photoID string, jpegBytes []byte) (FrameScore, error) {
 	return AnalyzeImage(photoID, img), nil
 }
 
-func GroupPhotos(photos []server.Photo, indices []int, cfg Config, scores map[string]FrameScore) []BurstGroup {
+func GroupPhotos(photos []library.Photo, indices []int, cfg Config, scores map[string]FrameScore) []BurstGroup {
 	hashLimit := cfg.MaxHammingDistance()
 	var groups []BurstGroup
 	var previousVideo bool
@@ -179,11 +179,11 @@ func GroupPhotos(photos []server.Photo, indices []int, cfg Config, scores map[st
 	return groups
 }
 
-func RankGroup(photos []server.Photo, group *BurstGroup, scores map[string]FrameScore) {
+func RankGroup(photos []library.Photo, group *BurstGroup, scores map[string]FrameScore) {
 	rankGroup(photos, group, scores, true)
 }
 
-func rankGroup(photos []server.Photo, group *BurstGroup, scores map[string]FrameScore, autoRecommend bool) {
+func rankGroup(photos []library.Photo, group *BurstGroup, scores map[string]FrameScore, autoRecommend bool) {
 	if group == nil {
 		return
 	}

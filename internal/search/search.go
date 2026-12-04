@@ -11,7 +11,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"lightdesk/internal/server"
+	"lightdesk/internal/platform"
+	"lightdesk/internal/library"
 )
 
 const (
@@ -30,6 +31,22 @@ type Backend interface {
 	RerankSide() int
 	Embed(ctx context.Context, text string, jpeg []byte) ([]float32, error)
 	Rerank(ctx context.Context, query string, images [][]byte) ([]float64, error)
+}
+
+// RerankReconfigurable changes the reranker without reloading the embedding model.
+type RerankReconfigurable interface {
+	ReconfigureRerank(ctx context.Context, runtimeRoot, modelsDir string, enabled bool, spec LocalModelSpec) error
+}
+
+// MemoryPressureAware applies a pressure level and returns deferred memory cleanup.
+type MemoryPressureAware interface {
+	SetPressure(platform.MemoryPressure) func(context.Context)
+}
+
+// RerankTimeoutPolicy overrides the default timeout for the entire reranking pass.
+// A zero timeout leaves the pass bounded by the caller's context and the backend's own limits.
+type RerankTimeoutPolicy interface {
+	RerankTimeout() time.Duration
 }
 
 func backendDims(model Backend) int {
@@ -54,7 +71,7 @@ func backendRerankSide(model Backend) int {
 }
 
 type Service struct {
-	lib           *server.Library
+	lib           *library.Library
 	indexLane     chan struct{}
 	indexOpenLane chan struct{}
 	mu            sync.Mutex
@@ -62,7 +79,7 @@ type Service struct {
 	idle          chan struct{}
 }
 
-func New(lib *server.Library) *Service {
+func New(lib *library.Library) *Service {
 	return &Service{
 		lib:           lib,
 		indexLane:     make(chan struct{}, 1),
@@ -71,10 +88,10 @@ func New(lib *server.Library) *Service {
 }
 
 type Request struct {
-	Source     server.PhotoSource
+	Source     library.PhotoSource
 	Query      string
-	Eligible   []server.Photo
-	Candidates []server.Photo // Set for a retry of the same query and candidate list.
+	Eligible   []library.Photo
+	Candidates []library.Photo // Set for a retry of the same query and candidate list.
 }
 
 type Stage int
@@ -87,7 +104,7 @@ const (
 
 type Update struct {
 	Stage       Stage
-	Photos      []server.Photo
+	Photos      []library.Photo
 	Done, Total int
 }
 
@@ -109,7 +126,7 @@ func (s *Service) Search(ctx context.Context, model Backend, req Request, emit f
 		return err
 	}
 	if !s.lib.SearchSourceAvailable(req.Source) {
-		return server.ErrPhotoSourceUnavailable
+		return library.ErrPhotoSourceUnavailable
 	}
 	s.startSearch()
 	defer s.finishSearch()
@@ -137,10 +154,13 @@ func (s *Service) Search(ctx context.Context, model Backend, req Request, emit f
 		emit(Update{Stage: Ranked, Photos: candidates, Done: len(candidates), Total: len(candidates)})
 		return nil
 	}
-	// The local runtime already bounds each batch, including model startup.
-	if _, local := model.(*Runtime); !local {
+	timeout := rerankLimit
+	if policy, ok := model.(RerankTimeoutPolicy); ok {
+		timeout = policy.RerankTimeout()
+	}
+	if timeout > 0 {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, rerankLimit)
+		ctx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
 	ranked, err := s.rerank(ctx, model, req.Source, query, candidates, emit)
@@ -151,7 +171,7 @@ func (s *Service) Search(ctx context.Context, model Backend, req Request, emit f
 	return nil
 }
 
-func (s *Service) rerank(ctx context.Context, model Backend, scope server.PhotoSource, query string, candidates []server.Photo, emit func(Update)) ([]server.Photo, error) {
+func (s *Service) rerank(ctx context.Context, model Backend, scope library.PhotoSource, query string, candidates []library.Photo, emit func(Update)) ([]library.Photo, error) {
 	side := backendRerankSide(model)
 	scored := make([]candidate, 0, len(candidates))
 	for batch := range slices.Chunk(candidates, rerankBatch) {
@@ -160,7 +180,7 @@ func (s *Service) rerank(ctx context.Context, model Backend, scope server.PhotoS
 			pixels, err := s.lib.SearchJPEG(ctx, scope, photo, side)
 			if err != nil {
 				if !s.lib.SearchSourceAvailable(scope) {
-					return nil, server.ErrPhotoSourceUnavailable
+					return nil, library.ErrPhotoSourceUnavailable
 				}
 				return nil, err
 			}
@@ -182,7 +202,7 @@ func (s *Service) rerank(ctx context.Context, model Backend, scope server.PhotoS
 		emit(Update{Stage: Scoring, Done: len(scored), Total: len(candidates)})
 	}
 	if !s.lib.SearchSourceAvailable(scope) {
-		return nil, server.ErrPhotoSourceUnavailable
+		return nil, library.ErrPhotoSourceUnavailable
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -196,7 +216,7 @@ func (s *Service) rerank(ctx context.Context, model Backend, scope server.PhotoS
 		}
 		return 0
 	})
-	out := make([]server.Photo, 0, len(scored))
+	out := make([]library.Photo, 0, len(scored))
 	for _, hit := range scored {
 		if s.lib.ValidateSearchPhoto(scope, hit.photo) == nil {
 			out = append(out, hit.photo)

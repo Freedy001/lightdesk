@@ -11,10 +11,9 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
-	"lightdesk/internal/server"
-	"lightdesk/internal/server/platform"
+	"lightdesk/internal/platform"
+	"lightdesk/internal/library"
 	ldsync "lightdesk/internal/sync"
-	"lightdesk/internal/sync/gdrive"
 )
 
 // SyncState holds Google Drive cloud synchronization configuration, live engine snapshots,
@@ -48,13 +47,13 @@ type SyncState struct {
 	OAuthConfigOpen    bool
 	OAuthSecretVisible bool
 
-	// ProviderFactory optionally overrides provider construction (useful in tests).
+	// ProviderFactory constructs the provider from the current settings.
 	ProviderFactory func(cfg ldsync.Config, tokenFile string) ldsync.RemoteProvider
 
-	userDataDir      string
-	configFile       string
-	dbFile           string
-	tokenFile        string
+	userDataDir    string
+	configFile     string
+	dbFile         string
+	tokenFile      string
 	store          *ldsync.Store
 	provider       ldsync.RemoteProvider
 	engine         *ldsync.Engine
@@ -95,9 +94,7 @@ func (a *Browser) saveSyncConfig() {
 			a.Status = "无法保存云盘同步配置 · " + err.Error()
 		}
 	}
-	if gp, ok := a.Sync.provider.(*gdrive.Provider); ok {
-		gp.UpdateConfig(a.Sync.Config.OAuthClientID, a.Sync.Config.OAuthClientSecret, a.Sync.Config.Proxy)
-	}
+	a.updateSyncProviderConfig()
 	if a.Sync.engine != nil {
 		a.Sync.engine.UpdateConfig(a.Sync.Config)
 	}
@@ -107,13 +104,27 @@ func (a *Browser) createSyncProvider() ldsync.RemoteProvider {
 	if a.Sync.ProviderFactory != nil {
 		return a.Sync.ProviderFactory(a.Sync.Config, a.Sync.tokenFile)
 	}
-	return gdrive.NewProvider(gdrive.Options{
-		ClientID:     a.Sync.Config.OAuthClientID,
-		ClientSecret: a.Sync.Config.OAuthClientSecret,
-		TokenFile:    a.Sync.tokenFile,
-		UseKeychain:  true,
-		Proxy:        a.Sync.Config.Proxy,
-	})
+	return nil
+}
+
+func (a *Browser) updateSyncProviderConfig() {
+	if provider, ok := a.Sync.provider.(ldsync.ConfigurableProvider); ok {
+		provider.UpdateConfig(a.Sync.Config.OAuthClientID, a.Sync.Config.OAuthClientSecret, a.Sync.Config.Proxy)
+	}
+}
+
+// SyncHasDefaultCredentials reports whether the sync provider has built-in OAuth credentials.
+func (a *Browser) SyncHasDefaultCredentials() bool {
+	provider, ok := a.Sync.provider.(ldsync.OAuthCredentialProvider)
+	return ok && provider.HasDefaultCredentials()
+}
+
+// SyncRootFolderName returns the app folder name used by the sync provider.
+func (a *Browser) SyncRootFolderName() string {
+	if provider, ok := a.Sync.provider.(ldsync.ProviderMetadata); ok {
+		return provider.DefaultRootFolderName()
+	}
+	return ldsync.DefaultRootFolderName
 }
 
 // StartCloudSync opens sync.sqlite3 and starts the background Google Drive sync engine.
@@ -195,23 +206,11 @@ func (a *Browser) handleSyncLocalChanged(localRoot string) {
 	a.NotifyLocalRootChanged(localRoot)
 }
 
-// OpenSyncSettings opens the unified Settings sheet directly on the 云盘同步 tab.
-func (a *Browser) OpenSyncSettings() {
-	a.Search.IndexPopoverOpen = false
-	a.Sync.ConflictDialogOpen = false
-	a.Search.DialogTab = SearchTabSync
-	a.Search.DetailsOpen = true
-	a.RefreshSyncDevices()
-	if a.Sync.provider != nil && a.Sync.provider.IsAuthenticated() && len(a.Sync.RemoteFolders) == 0 && !a.Sync.LoadingFolders {
-		a.RefreshSyncAccountAndFolders()
-	}
-}
-
 // OpenSyncConflictDialog opens the dedicated Sync Conflict resolution glass dialog
 // (separate from Settings, triggered from the bottom-left activity popover).
 func (a *Browser) OpenSyncConflictDialog() {
 	a.Search.IndexPopoverOpen = false
-	a.Search.DetailsOpen = false
+	a.Settings.Open = false
 	a.Sync.ConflictErr = ""
 	a.Sync.ConflictDialogOpen = true
 }
@@ -238,7 +237,7 @@ func (a *Browser) AvailableSyncLocalDirs() []string {
 			dirs = append(dirs, clean)
 		}
 	}
-	if !a.SystemPhotos.Active && a.Root != "" {
+	if a.SourceCaps().SupportsSyncBinding && a.Root != "" {
 		add(a.Root)
 	}
 	for _, p := range a.History.Paths {
@@ -308,7 +307,7 @@ func (a *Browser) PickCustomSyncLocalDir() {
 		CreateDirectories: true,
 		Title:             "选择要绑定同步的本地相册目录",
 	}
-	if a.Root != "" && !a.SystemPhotos.Active {
+	if a.Root != "" && a.SourceCaps().SupportsSyncBinding {
 		opts.DefaultPath = a.Root
 	} else {
 		opts.DefaultPath, _ = os.UserHomeDir()
@@ -341,8 +340,9 @@ func (a *Browser) ConfirmAddSyncPair() {
 		return
 	}
 	remoteName := strings.TrimSpace(a.Sync.AddPairRemote)
-	remoteName = strings.TrimPrefix(remoteName, gdrive.DefaultRootFolderName+"/")
-	remoteName = strings.TrimPrefix(remoteName, gdrive.DefaultRootFolderName+" / ")
+	rootName := a.SyncRootFolderName()
+	remoteName = strings.TrimPrefix(remoteName, rootName+"/")
+	remoteName = strings.TrimPrefix(remoteName, rootName+" / ")
 	remoteName = strings.TrimSpace(remoteName)
 	if remoteName == "" {
 		remoteName = filepath.Base(cleanLocal)
@@ -456,24 +456,30 @@ func (a *Browser) SignInGoogleDrive() {
 	if a.Sync.AuthBusy {
 		return
 	}
-	if id, _ := gdrive.ResolveCredentials(a.Sync.Config.OAuthClientID, a.Sync.Config.OAuthClientSecret); id == "" {
-		a.Sync.OAuthConfigOpen = true
-		a.Sync.AuthErr = "请先在下方填写 Google Drive 桌面应用 OAuth Client ID（或设置环境变量 LIGHTDESK_GDRIVE_CLIENT_ID）"
-		return
-	}
-	if a.Sync.provider == nil {
-		a.Sync.provider = a.createSyncProvider()
-		if a.Sync.engine != nil {
-			a.Sync.engine.SetProvider(a.Sync.provider)
+	prov := a.Sync.provider
+	if prov == nil {
+		prov = a.createSyncProvider()
+		if prov == nil {
+			return
 		}
 	}
-	if gp, ok := a.Sync.provider.(*gdrive.Provider); ok {
-		gp.UpdateConfig(a.Sync.Config.OAuthClientID, a.Sync.Config.OAuthClientSecret, a.Sync.Config.Proxy)
+	if credentials, ok := prov.(ldsync.OAuthCredentialProvider); ok {
+		if id, _ := credentials.ResolveCredentials(a.Sync.Config.OAuthClientID, a.Sync.Config.OAuthClientSecret); id == "" {
+			a.Sync.OAuthConfigOpen = true
+			a.Sync.AuthErr = "请先在下方填写 Google Drive 桌面应用 OAuth Client ID（或设置环境变量 LIGHTDESK_GDRIVE_CLIENT_ID）"
+			return
+		}
 	}
+	if a.Sync.provider == nil {
+		a.Sync.provider = prov
+		if a.Sync.engine != nil {
+			a.Sync.engine.SetProvider(prov)
+		}
+	}
+	a.updateSyncProviderConfig()
 	a.syncAuthenticationChanging()
 	a.Sync.AuthBusy = true
 	a.Sync.AuthErr = ""
-	prov := a.Sync.provider
 	a.Jobs.Go(func() {
 		ctx, cancel := context.WithTimeout(a.Ctx, 3*time.Minute)
 		defer cancel()
@@ -578,10 +584,11 @@ func (a *Browser) TestSyncProxy() {
 	}
 	if a.Sync.provider == nil {
 		a.Sync.provider = a.createSyncProvider()
+		if a.Sync.provider == nil {
+			return
+		}
 	}
-	if gp, ok := a.Sync.provider.(*gdrive.Provider); ok {
-		gp.UpdateConfig(a.Sync.Config.OAuthClientID, a.Sync.Config.OAuthClientSecret, a.Sync.Config.Proxy)
-	}
+	a.updateSyncProviderConfig()
 	a.Sync.ProxyTesting = true
 	a.Sync.ProxyTestOK = false
 	a.Sync.ProxyTestMsg = "正在测试 Google Drive 连通性…"
@@ -772,7 +779,7 @@ func (a *Browser) SidebarBottomCaption() string {
 //   - Shows ONLY "未同步", "上传中", or "下载中".
 //   - NEVER shows "已同步" or "冲突" on photo covers.
 //   - NO upload progress bar on gallery cards.
-func (a *Browser) PhotoSyncBadge(photo server.Photo) (label string, transferring bool, show bool) {
+func (a *Browser) PhotoSyncBadge(photo library.Photo) (label string, transferring bool, show bool) {
 	if photo.AssetID != "" || photo.Path == "" {
 		return "", false, false
 	}

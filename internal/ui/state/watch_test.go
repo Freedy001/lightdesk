@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"lightdesk/internal/server"
+	"lightdesk/internal/library"
 )
 
 func writeTestJPEG(t *testing.T, path string, r uint8, stamp time.Time) {
@@ -54,7 +54,7 @@ func runUpdatesUntil(t *testing.T, updates <-chan func(), timeout time.Duration,
 
 func TestLocalWatchAutoRefreshesAndPreservesState(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	a := New(ctx, server.New(t.TempDir()))
+	a := New(ctx, library.New(t.TempDir()))
 	defer func() {
 		cancel()
 		a.CloseLocalWatch()
@@ -137,7 +137,7 @@ func TestLocalWatchAutoRefreshesAndPreservesState(t *testing.T) {
 
 func TestLocalWatchRetriesDirtyRefreshAfterBusy(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	a := New(ctx, server.New(t.TempDir()))
+	a := New(ctx, library.New(t.TempDir()))
 	defer func() {
 		cancel()
 		a.CloseLocalWatch()
@@ -175,7 +175,7 @@ func TestLocalWatchRetriesDirtyRefreshAfterBusy(t *testing.T) {
 
 func TestLocalWatchRecoversAfterRootUnavailable(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	a := New(ctx, server.New(t.TempDir()))
+	a := New(ctx, library.New(t.TempDir()))
 	defer func() {
 		cancel()
 		a.CloseLocalWatch()

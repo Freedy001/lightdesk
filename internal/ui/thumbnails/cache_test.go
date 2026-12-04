@@ -20,7 +20,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"golang.org/x/image/bmp"
 	"golang.org/x/image/tiff"
-	"lightdesk/internal/server"
+	"lightdesk/internal/library"
 )
 
 func TestBrowseCommonImageFormats(t *testing.T) {
@@ -56,8 +56,8 @@ func TestBrowseCommonImageFormats(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	lib := server.New(t.TempDir())
-	result, err := lib.Scan(t.Context(), root, func(server.Progress) {})
+	lib := library.New(t.TempDir())
+	result, err := lib.Scan(t.Context(), root, func(library.Progress) {})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,8 +112,8 @@ func TestWorkerPoolLoadsFullScreenWithoutFrameGating(t *testing.T) {
 	const count = 66
 	makeFixtureImages(t, root, count)
 
-	lib := server.New(cacheDir)
-	res, err := lib.Scan(t.Context(), root, func(server.Progress) {})
+	lib := library.New(cacheDir)
+	res, err := lib.Scan(t.Context(), root, func(library.Progress) {})
 	if err != nil || len(res.Photos) != count {
 		t.Fatalf("scan: %v, len=%d", err, len(res.Photos))
 	}
@@ -169,8 +169,8 @@ func TestCachePrefetchUpgradeAndByteBudgetLRU(t *testing.T) {
 	root, cacheDir := t.TempDir(), t.TempDir()
 	makeFixtureImages(t, root, 4)
 
-	lib := server.New(cacheDir)
-	res, err := lib.Scan(t.Context(), root, func(server.Progress) {})
+	lib := library.New(cacheDir)
+	res, err := lib.Scan(t.Context(), root, func(library.Progress) {})
 	if err != nil || len(res.Photos) != 4 {
 		t.Fatalf("scan: %v, len=%d", err, len(res.Photos))
 	}
@@ -248,8 +248,8 @@ func TestCacheScrollReplacementAndResetIsolation(t *testing.T) {
 	root, cacheDir := t.TempDir(), t.TempDir()
 	makeFixtureImages(t, root, 24)
 
-	lib := server.New(cacheDir)
-	res, err := lib.Scan(t.Context(), root, func(server.Progress) {})
+	lib := library.New(cacheDir)
+	res, err := lib.Scan(t.Context(), root, func(library.Progress) {})
 	if err != nil || len(res.Photos) != 24 {
 		t.Fatalf("scan: %v, len=%d", err, len(res.Photos))
 	}

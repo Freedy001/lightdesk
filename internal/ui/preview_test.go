@@ -13,13 +13,13 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
-	"lightdesk/internal/server"
+	"lightdesk/internal/library"
 	"lightdesk/internal/ui/state"
 )
 
 func TestPreviewWheelZoomDoubleClickAndDragPan(t *testing.T) {
 	a := state.New(t.Context(), nil)
-	photos := []server.Photo{
+	photos := []library.Photo{
 		{ID: "p1", Name: "DSC00001.jpg", Path: "/photos/DSC00001.jpg", Date: "2026-10-25", Taken: "2026-10-25 12:00:00", DateSource: "EXIF 拍摄时间", Kind: "JPEG", Size: 10 << 20},
 		{ID: "p2", Name: "DSC00002.jpg", Path: "/photos/DSC00002.jpg", Date: "2026-10-25", Taken: "2026-10-25 12:01:00", DateSource: "EXIF 拍摄时间", Kind: "JPEG", Size: 10 << 20},
 	}
@@ -30,7 +30,7 @@ func TestPreviewWheelZoomDoubleClickAndDragPan(t *testing.T) {
 		}
 	}
 	bmp := ui.NewBitmap(img)
-	a.SetLibrary(server.Result{Root: "/photos", Photos: photos})
+	a.SetLibrary(library.Result{Root: "/photos", Photos: photos})
 	a.Thumbnails.Put(photos[0].ID, bmp)
 	a.Thumbnails.Put(photos[1].ID, bmp)
 
@@ -131,7 +131,7 @@ func TestPreviewWheelZoomDoubleClickAndDragPan(t *testing.T) {
 func TestPreviewCacheInstantReopenAndPrefetch(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	a := state.New(ctx, server.New(t.TempDir()))
+	a := state.New(ctx, library.New(t.TempDir()))
 	updates := make(chan func(), 64)
 	a.Update = func(fn func()) { updates <- fn }
 
@@ -186,13 +186,13 @@ func makePreviewTestBitmap(w, h int, c color.RGBA) *ui.Bitmap {
 
 func TestPreviewRedesignedChromeMetaFilmstripAndPureMode(t *testing.T) {
 	a := state.New(t.Context(), nil)
-	photos := []server.Photo{
+	photos := []library.Photo{
 		{ID: "p1", Name: "DSC04821.ARW", Path: "/Volumes/Card/DCIM/DSC04821.ARW", Date: "2026-10-25", Taken: "2026-10-25 17:42:18", DateSource: "EXIF 拍摄时间", Kind: "RAW", Size: 62 << 20},
 		{ID: "p2", Name: "DSC04839.JPG", Path: "/Volumes/Card/DCIM/DSC04839.JPG", Date: "2026-10-25", Taken: "2026-10-25 18:19:04", DateSource: "EXIF 拍摄时间", Kind: "JPEG", Size: 14 << 20},
 		{ID: "p3", Name: "IMG_2940.HEIC", Path: "/Volumes/Card/DCIM/IMG_2940.HEIC", Date: "2026-10-26", Taken: "2026-10-26 09:14:52", DateSource: "EXIF 拍摄时间", Kind: "HEIC", Size: 4 << 20},
 	}
 	bmp := makePreviewTestBitmap(1200, 800, color.RGBA{R: 70, G: 110, B: 170, A: 255})
-	a.SetLibrary(server.Result{Root: "/Volumes/Card", Photos: photos})
+	a.SetLibrary(library.Result{Root: "/Volumes/Card", Photos: photos})
 	for _, p := range photos {
 		a.Thumbnails.Put(p.ID, bmp)
 	}
@@ -343,11 +343,11 @@ func TestPreviewRedesignedChromeMetaFilmstripAndPureMode(t *testing.T) {
 
 func TestPreviewVideoInlineDockControls(t *testing.T) {
 	a := state.New(t.Context(), nil)
-	photos := []server.Photo{
-		{ID: "v1", Name: "C0194.MP4", Path: "/Volumes/Card/CLIP/C0194.MP4", Date: "2026-10-26", Taken: "2026-10-26 17:58:11", Kind: server.VideoKind, Duration: 84, Size: 186 << 20},
+	photos := []library.Photo{
+		{ID: "v1", Name: "C0194.MP4", Path: "/Volumes/Card/CLIP/C0194.MP4", Date: "2026-10-26", Taken: "2026-10-26 17:58:11", Kind: library.VideoKind, Duration: 84, Size: 186 << 20},
 	}
 	cover := makePreviewTestBitmap(640, 360, color.RGBA{R: 40, G: 60, B: 90, A: 255})
-	a.SetLibrary(server.Result{Root: "/Volumes/Card", Photos: photos})
+	a.SetLibrary(library.Result{Root: "/Volumes/Card", Photos: photos})
 	a.Thumbnails.Put("v1", cover)
 
 	tt := ui.NewTesterWith(rootView(a), 1200, 800, ui.TesterOptions{
@@ -407,8 +407,8 @@ func TestPreviewVideoInlineDockControls(t *testing.T) {
 
 func TestPreviewVideoPreparingKeepsCoverAndBlocksPlayback(t *testing.T) {
 	a := state.New(t.Context(), nil)
-	video := server.Photo{ID: "video", Name: "video.mp4", Kind: server.VideoKind}
-	a.SetLibrary(server.Result{Photos: []server.Photo{video}})
+	video := library.Photo{ID: "video", Name: "video.mp4", Kind: library.VideoKind}
+	a.SetLibrary(library.Result{Photos: []library.Photo{video}})
 	cover := makePreviewTestBitmap(320, 180, color.RGBA{R: 220, G: 20, B: 20, A: 255})
 	a.Thumbnails.Put(video.ID, cover)
 
@@ -455,13 +455,13 @@ func TestPreviewVideoSuspendsLocalGridThumbnails(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	lib := server.New(t.TempDir())
-	res, err := lib.Scan(t.Context(), root, func(server.Progress) {})
+	lib := library.New(t.TempDir())
+	res, err := lib.Scan(t.Context(), root, func(library.Progress) {})
 	if err != nil || len(res.Photos) != 3 {
 		t.Fatalf("scan: %v, %d photos", err, len(res.Photos))
 	}
 	videoIndex := len(res.Photos)
-	res.Photos = append(res.Photos, server.Photo{ID: "video", Name: "video.mp4", Kind: server.VideoKind})
+	res.Photos = append(res.Photos, library.Photo{ID: "video", Name: "video.mp4", Kind: library.VideoKind})
 	a := state.New(t.Context(), lib)
 	a.SetLibrary(res)
 	updates := make(chan func())

@@ -5,18 +5,18 @@ import (
 	"testing"
 	"time"
 
-	"lightdesk/internal/server"
-	"lightdesk/internal/server/platform"
+	"lightdesk/internal/platform"
+	"lightdesk/internal/library"
 )
 
 func TestSystemPhotosRefreshPreservesSelectionByAssetID(t *testing.T) {
-	a := New(t.Context(), server.New(t.TempDir()))
+	a := New(t.Context(), library.New(t.TempDir()))
 	a.SystemPhotos.Active = true
-	a.SetLibrary(server.Result{})
+	a.SetLibrary(library.Result{})
 	date := time.Date(2025, 1, 2, 12, 0, 0, 0, time.Local)
 	original := systemPhoto(platform.SystemPhoto{ID: "same-ID", Created: date})
 	removed := systemPhoto(platform.SystemPhoto{ID: "removed", Created: date})
-	a.applySystemPhotos(platform.SystemPhotosSnapshot{}, []server.Photo{original, removed})
+	a.applySystemPhotos(platform.SystemPhotosSnapshot{}, []library.Photo{original, removed})
 	a.SetSelected(0, true)
 	a.SetSelected(1, true)
 	a.SelectDate(original.Date, 0)
@@ -25,7 +25,7 @@ func TestSystemPhotosRefreshPreservesSelectionByAssetID(t *testing.T) {
 
 	edited := systemPhoto(platform.SystemPhoto{ID: original.AssetID, Created: date, Modified: date})
 	video := systemPhoto(platform.SystemPhoto{ID: "video", Created: date, Video: true, Duration: 2})
-	a.applySystemPhotos(platform.SystemPhotosSnapshot{}, []server.Photo{video, edited})
+	a.applySystemPhotos(platform.SystemPhotosSnapshot{}, []library.Photo{video, edited})
 	if edited.ID == original.ID || len(a.Selected) != 1 || !a.IsSelected(1) || !a.SelectedDates[original.Date] {
 		t.Fatalf("selection after a library edit: %v, dates: %v", a.Selected, a.SelectedDates)
 	}

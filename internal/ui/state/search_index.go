@@ -6,9 +6,9 @@ import (
 	"errors"
 	"slices"
 
+	"lightdesk/internal/platform"
 	"lightdesk/internal/search"
-	"lightdesk/internal/server"
-	"lightdesk/internal/server/platform"
+	"lightdesk/internal/library"
 )
 
 type BackgroundIndex struct {
@@ -32,8 +32,8 @@ type photoIndexState struct {
 }
 
 type photoIndexRequest struct {
-	scope   server.PhotoSource
-	photos  []server.Photo
+	scope   library.PhotoSource
+	photos  []library.Photo
 	options search.IndexOptions
 }
 
@@ -66,7 +66,7 @@ func (s *PhotoSearch) BackgroundIndexes() []BackgroundIndex {
 	return jobs
 }
 
-func (s *PhotoSearch) setIndexSource(scope server.PhotoSource) {
+func (s *PhotoSearch) setIndexSource(scope library.PhotoSource) {
 	s.source = scope
 	if scope.ID == "" {
 		s.photoIndexState = &photoIndexState{}
@@ -188,7 +188,7 @@ func (a *Browser) runSearchIndex(index *photoIndexState, request photoIndexReque
 			}
 			index.run, index.Indexing = nil, false
 			current := index == s.photoIndexState && !s.scanning
-			if errors.Is(err, server.ErrPhotoSourceUnavailable) {
+			if errors.Is(err, library.ErrPhotoSourceUnavailable) {
 				index.Offline, index.resume = true, nil
 				if current {
 					a.markSearchOffline()

@@ -5,7 +5,7 @@ import (
 	"slices"
 
 	"github.com/egoist/mygo/ui"
-	"lightdesk/internal/server"
+	"lightdesk/internal/library"
 )
 
 // FolderNavigation tracks the directory hierarchy, per-folder photo counts,
@@ -51,7 +51,7 @@ func (f *FolderNavigation) SetDirectories(root string, directories []string) {
 	f.Outline.Generation++
 }
 
-func (f *FolderNavigation) applyRename(root string, rename server.FolderRename) {
+func (f *FolderNavigation) applyRename(root string, rename library.FolderRename) {
 	dirs := f.AllFolders(root)
 	for i, path := range dirs {
 		updated := rename.Path(path)

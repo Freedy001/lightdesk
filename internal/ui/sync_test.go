@@ -7,15 +7,35 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"lightdesk/internal/server"
+	"lightdesk/internal/library"
 	ldsync "lightdesk/internal/sync"
 	"lightdesk/internal/ui/state"
 	"lightdesk/internal/ui/usersettings"
 )
 
+func TestAppInjectsDefaultSyncProvider(t *testing.T) {
+	a := newBrowser(t.Context(), library.New(t.TempDir()))
+	cfg := a.Sync.Config
+	cfg.OAuthClientID, cfg.OAuthClientSecret = "desktop-client", "desktop-secret"
+	provider := a.Sync.ProviderFactory(cfg, filepath.Join(t.TempDir(), "gdrive-token.json"))
+	if provider == nil || provider.Name() != "gdrive" {
+		t.Fatalf("unexpected default sync provider %T", provider)
+	}
+	credentials, ok := provider.(ldsync.OAuthCredentialProvider)
+	if !ok {
+		t.Fatal("default provider does not expose OAuth credentials")
+	}
+	if id, secret := credentials.ResolveCredentials(cfg.OAuthClientID, cfg.OAuthClientSecret); id != cfg.OAuthClientID || secret != cfg.OAuthClientSecret {
+		t.Fatal("default provider did not resolve configured credentials")
+	}
+	if metadata, ok := provider.(ldsync.ProviderMetadata); !ok || metadata.DefaultRootFolderName() != "Lightdesk Photos" {
+		t.Fatal("default provider does not expose the app folder name")
+	}
+}
+
 func TestSyncMultiPairDrivenByOpenedAlbums(t *testing.T) {
 	ctx := context.Background()
-	b := state.New(ctx, server.New(t.TempDir()))
+	b := state.New(ctx, library.New(t.TempDir()))
 	dataDir := t.TempDir()
 	if err := b.LoadUserData(dataDir); err != nil {
 		t.Fatalf("LoadUserData: %v", err)
@@ -75,7 +95,7 @@ func TestSyncMultiPairDrivenByOpenedAlbums(t *testing.T) {
 }
 
 func TestSyncSettingsShowsRegisteredDevices(t *testing.T) {
-	a := state.New(t.Context(), server.New(t.TempDir()))
+	a := state.New(t.Context(), library.New(t.TempDir()))
 	a.Sync.Config.Account = ldsync.AccountInfo{Email: "studio@example.com", Connected: true}
 	at := time.Date(2026, 12, 3, 14, 20, 0, 0, time.Local)
 	a.Sync.Devices = []ldsync.DeviceRecord{
@@ -97,7 +117,7 @@ func TestSyncSettingsShowsRegisteredDevices(t *testing.T) {
 
 func TestPhotoSyncBadgeStrictVisibility(t *testing.T) {
 	ctx := context.Background()
-	b := state.New(ctx, server.New(t.TempDir()))
+	b := state.New(ctx, library.New(t.TempDir()))
 	root := t.TempDir()
 	b.Sync.Config.Account = ldsync.AccountInfo{Email: "user@example.com", Connected: true}
 	b.Sync.Config.UpsertPair(ldsync.SyncPair{LocalRoot: root, RemoteRootName: "Archive", Mode: ldsync.ModeMirror, Enabled: true})
@@ -120,35 +140,35 @@ func TestPhotoSyncBadgeStrictVisibility(t *testing.T) {
 		Conflicts: []ldsync.ConflictItem{{ID: "c1", LocalRoot: root, RelPath: "conflict.JPG"}},
 	}
 
-	if _, _, show := b.PhotoSyncBadge(server.Photo{Path: syncedPath}); show {
+	if _, _, show := b.PhotoSyncBadge(library.Photo{Path: syncedPath}); show {
 		t.Fatal("synced photo must NOT show a badge on cover")
 	}
-	if _, _, show := b.PhotoSyncBadge(server.Photo{Path: conflictPath}); show {
+	if _, _, show := b.PhotoSyncBadge(library.Photo{Path: conflictPath}); show {
 		t.Fatal("conflicted photo must NOT show a conflict badge on cover (conflicts only in bottom-left)")
 	}
-	if label, transferring, show := b.PhotoSyncBadge(server.Photo{Path: unsyncedPath}); !show || transferring || label != "未同步" {
+	if label, transferring, show := b.PhotoSyncBadge(library.Photo{Path: unsyncedPath}); !show || transferring || label != "未同步" {
 		t.Fatalf("unexpected unsynced badge: label=%q transferring=%v show=%v", label, transferring, show)
 	}
-	if label, transferring, show := b.PhotoSyncBadge(server.Photo{Path: uploadingPath}); !show || !transferring || label != "上传中" {
+	if label, transferring, show := b.PhotoSyncBadge(library.Photo{Path: uploadingPath}); !show || !transferring || label != "上传中" {
 		t.Fatalf("unexpected uploading badge: label=%q transferring=%v show=%v", label, transferring, show)
 	}
-	if label, transferring, show := b.PhotoSyncBadge(server.Photo{Path: downloadingPath}); !show || !transferring || label != "下载中" {
+	if label, transferring, show := b.PhotoSyncBadge(library.Photo{Path: downloadingPath}); !show || !transferring || label != "下载中" {
 		t.Fatalf("unexpected downloading badge: label=%q transferring=%v show=%v", label, transferring, show)
 	}
 }
 
 func TestConflictDialogSeparatedFromSettings(t *testing.T) {
 	ctx := context.Background()
-	b := state.New(ctx, server.New(t.TempDir()))
+	b := state.New(ctx, library.New(t.TempDir()))
 
 	b.OpenSyncSettings()
-	if !b.Search.DetailsOpen || b.Search.DialogTab != state.SearchTabSync || b.Sync.ConflictDialogOpen {
-		t.Fatalf("OpenSyncSettings state mismatch: details=%v tab=%d conflict=%v",
-			b.Search.DetailsOpen, b.Search.DialogTab, b.Sync.ConflictDialogOpen)
+	if !b.Settings.Open || b.Settings.Tab != state.SettingsTabSync || b.Sync.ConflictDialogOpen {
+		t.Fatalf("OpenSyncSettings state mismatch: settings=%v tab=%d conflict=%v",
+			b.Settings.Open, b.Settings.Tab, b.Sync.ConflictDialogOpen)
 	}
 
 	b.OpenSyncConflictDialog()
-	if !b.Sync.ConflictDialogOpen || b.Search.DetailsOpen || b.Search.IndexPopoverOpen {
+	if !b.Sync.ConflictDialogOpen || b.Settings.Open || b.Search.IndexPopoverOpen {
 		t.Fatalf("OpenSyncConflictDialog should open standalone conflict modal and close Settings/Popover")
 	}
 
@@ -159,7 +179,7 @@ func TestConflictDialogSeparatedFromSettings(t *testing.T) {
 }
 
 func TestSyncPopoverShowsTransferSpeedWithoutFilename(t *testing.T) {
-	a := state.New(t.Context(), server.New(t.TempDir()))
+	a := state.New(t.Context(), library.New(t.TempDir()))
 	a.Sync.Snapshot = ldsync.EngineSnapshot{
 		Phase:            ldsync.PhaseSyncing,
 		CurrentDirection: ldsync.DirectionUpload,
@@ -185,7 +205,7 @@ func TestSyncPopoverShowsTransferSpeedWithoutFilename(t *testing.T) {
 func TestSyncRenderedBottomLeftRingConflictModalAndSettingsTab(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	a := state.New(ctx, server.New(t.TempDir()))
+	a := state.New(ctx, library.New(t.TempDir()))
 	a.Update = func(func()) {}
 
 	root := t.TempDir()
@@ -194,9 +214,9 @@ func TestSyncRenderedBottomLeftRingConflictModalAndSettingsTab(t *testing.T) {
 	uploadingPath := filepath.Join(root, "uploading.ARW")
 	conflictPath := filepath.Join(root, "conflict.JPG")
 
-	a.SetLibrary(server.Result{
+	a.SetLibrary(library.Result{
 		Root: root,
-		Photos: []server.Photo{
+		Photos: []library.Photo{
 			{ID: "p1", Name: "synced.JPG", Path: syncedPath, Kind: "JPEG", Taken: "2026-12-02 10:00:00", Date: "2026-12-02"},
 			{ID: "p2", Name: "unsynced.JPG", Path: unsyncedPath, Kind: "JPEG", Taken: "2026-12-02 10:01:00", Date: "2026-12-02"},
 			{ID: "p3", Name: "uploading.ARW", Path: uploadingPath, Kind: "RAW", Taken: "2026-12-02 10:02:00", Date: "2026-12-02"},
@@ -267,9 +287,9 @@ func TestSyncRenderedBottomLeftRingConflictModalAndSettingsTab(t *testing.T) {
 	if err := view.Click("前往处理冲突"); err != nil {
 		t.Fatalf("click 前往处理冲突: %v", err)
 	}
-	if !a.Sync.ConflictDialogOpen || a.Search.DetailsOpen {
-		t.Fatalf("expected ConflictDialogOpen=true and DetailsOpen=false, got conflict=%v details=%v",
-			a.Sync.ConflictDialogOpen, a.Search.DetailsOpen)
+	if !a.Sync.ConflictDialogOpen || a.Settings.Open {
+		t.Fatalf("expected ConflictDialogOpen=true and Settings.Open=false, got conflict=%v settings=%v",
+			a.Sync.ConflictDialogOpen, a.Settings.Open)
 	}
 	if !view.HasText("同步冲突") || !view.HasText("保留双方") || !view.HasText("conflict.JPG") {
 		t.Fatalf("sync conflict dialog missing expected content: texts=%q", view.Texts())
@@ -278,8 +298,8 @@ func TestSyncRenderedBottomLeftRingConflictModalAndSettingsTab(t *testing.T) {
 	// 4. Opening fused Settings -> 云盘同步 shows account & multi-pair mappings with NO conflict cards mixed in.
 	a.OpenSyncSettings()
 	view.Frame()
-	if !a.Search.DetailsOpen || a.Sync.ConflictDialogOpen {
-		t.Fatalf("expected DetailsOpen=true and ConflictDialogOpen=false")
+	if !a.Settings.Open || a.Sync.ConflictDialogOpen {
+		t.Fatalf("expected Settings.Open=true and ConflictDialogOpen=false")
 	}
 	if !view.HasText("云盘同步") || !view.HasText("本机与云端目录映射") || !view.HasText("删除保护（安全模式）") {
 		t.Fatalf("settings sync tab missing expected sections: texts=%q", view.Texts())

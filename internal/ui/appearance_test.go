@@ -14,13 +14,13 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"lightdesk/internal/server"
-	"lightdesk/internal/server/platform"
+	"lightdesk/internal/platform"
+	"lightdesk/internal/library"
 )
 
 func TestPortraitBackdropFollowsTheme(t *testing.T) {
 	a := state.New(t.Context(), nil)
-	photo := server.Photo{
+	photo := library.Photo{
 		ID: "portrait", Name: "portrait.jpg", Path: "/photos/portrait.jpg",
 		Date: "2026-10-25", Taken: "2026-10-25 12:00:00", Kind: "JPEG",
 	}
@@ -31,7 +31,7 @@ func TestPortraitBackdropFollowsTheme(t *testing.T) {
 		}
 	}
 	bitmap := ui.NewBitmap(portrait)
-	a.SetLibrary(server.Result{Root: "/photos", Photos: []server.Photo{photo}})
+	a.SetLibrary(library.Result{Root: "/photos", Photos: []library.Photo{photo}})
 	a.Thumbnails.Put(photo.ID, bitmap)
 	tt := ui.NewTesterWith(rootView(a), 860, 580, ui.TesterOptions{
 		Preferences: ui.Preferences{ReduceMotion: true},
@@ -74,7 +74,7 @@ func TestPortraitBackdropFollowsTheme(t *testing.T) {
 func TestGalleryClearsSelectionBorderOnBlankClick(t *testing.T) {
 	a := state.New(t.Context(), nil)
 	a.Theme = theme.Dark
-	a.SetLibrary(server.Result{Root: "/photos", Photos: []server.Photo{
+	a.SetLibrary(library.Result{Root: "/photos", Photos: []library.Photo{
 		{ID: "first", Name: "first.jpg", Date: "2026-10-25", Kind: "JPEG"},
 		{ID: "second", Name: "second.jpg", Date: "2026-10-25", Kind: "JPEG"},
 	}})
@@ -215,11 +215,11 @@ func TestFilterIndicatorsSlide(t *testing.T) {
 func TestDarkModeFormatHighlightContrastAndSlide(t *testing.T) {
 	a := state.New(t.Context(), nil)
 	a.Theme = theme.Dark
-	a.SetLibrary(server.Result{Root: "/photos", Photos: []server.Photo{
+	a.SetLibrary(library.Result{Root: "/photos", Photos: []library.Photo{
 		{ID: "p1", Name: "IMG_0001.JPG", Date: "2026-10-25", Kind: "JPEG"},
 		{ID: "p2", Name: "IMG_0002.ARW", Date: "2026-10-25", Kind: "RAW"},
 		{ID: "p3", Name: "IMG_0003.PNG", Date: "2026-10-25", Kind: "PNG"},
-		{ID: "p4", Name: "IMG_0004.MOV", Date: "2026-10-25", Kind: server.VideoKind},
+		{ID: "p4", Name: "IMG_0004.MOV", Date: "2026-10-25", Kind: library.VideoKind},
 		{ID: "p5", Name: "IMG_0005.HEIC", Date: "2026-10-25", Kind: "HEIC"},
 	}})
 	tt := ui.NewTester(rootView(a), 1200, 720)
@@ -311,20 +311,20 @@ func TestDarkModeFormatHighlightContrastAndSlide(t *testing.T) {
 
 func TestSearchBarWidthStableAcrossFormatSwitches(t *testing.T) {
 	a := state.New(t.Context(), nil)
-	photos := make([]server.Photo, 0, 1249)
+	photos := make([]library.Photo, 0, 1249)
 	for i := range 1234 {
-		photos = append(photos, server.Photo{
+		photos = append(photos, library.Photo{
 			ID: fmt.Sprintf("jpg-%04d", i), Name: fmt.Sprintf("DSC%04d.JPG", i),
 			Date: "2026-10-25", Kind: "JPEG",
 		})
 	}
 	for i := range 15 {
-		photos = append(photos, server.Photo{
+		photos = append(photos, library.Photo{
 			ID: fmt.Sprintf("raw-%02d", i), Name: fmt.Sprintf("DSC%04d.ARW", i),
 			Date: "2026-10-25", Kind: "RAW",
 		})
 	}
-	a.SetLibrary(server.Result{Root: "/photos", Photos: photos})
+	a.SetLibrary(library.Result{Root: "/photos", Photos: photos})
 	tt := ui.NewTester(rootView(a), 1280, 720)
 	labels := []string{"RAW", "照片"}
 	if platform.SupportsNativeMedia {

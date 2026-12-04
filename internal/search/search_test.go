@@ -19,7 +19,7 @@ import (
 	"testing"
 	"time"
 
-	"lightdesk/internal/server"
+	"lightdesk/internal/library"
 )
 
 type fixtureModel struct {
@@ -82,13 +82,13 @@ func grayJPEG(pixels []byte) (float64, error) {
 	return float64(r) / 65535, nil
 }
 
-func photosFixture(t *testing.T, count int) (*server.Library, *Service, string) {
+func photosFixture(t *testing.T, count int) (*library.Library, *Service, string) {
 	t.Helper()
 	root, cache := t.TempDir(), t.TempDir()
 	for i := range count {
 		writePhoto(t, filepath.Join(root, fmt.Sprintf("photo-%02d.png", i)), uint8(10+7*i))
 	}
-	lib := server.New(cache)
+	lib := library.New(cache)
 	scanPhotos(t, lib, root)
 	return lib, New(lib), root
 }
@@ -110,9 +110,9 @@ func writePhoto(t *testing.T, path string, gray uint8) {
 	}
 }
 
-func scanPhotos(t *testing.T, lib *server.Library, root string) {
+func scanPhotos(t *testing.T, lib *library.Library, root string) {
 	t.Helper()
-	if _, err := lib.Scan(t.Context(), root, func(server.Progress) {}); err != nil {
+	if _, err := lib.Scan(t.Context(), root, func(library.Progress) {}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -120,17 +120,17 @@ func scanPhotos(t *testing.T, lib *server.Library, root string) {
 func TestSystemPhotoIndexUsesAssetIDsAndInvalidatesEdits(t *testing.T) {
 	lib, service, _ := photosFixture(t, 1)
 	local, _ := lib.SearchSnapshot()
-	first := server.Photo{ID: "first:1", AssetID: "first/L0/001", Modified: 1}
-	second := server.Photo{ID: "second:1", AssetID: "second/L0/001", Modified: 1}
-	video := server.Photo{ID: "video:1", AssetID: "video/L0/001", Kind: server.VideoKind}
-	scope := lib.SetSystemSearchPhotos([]server.Photo{first, second, video}, true)
+	first := library.Photo{ID: "first:1", AssetID: "first/L0/001", Modified: 1}
+	second := library.Photo{ID: "second:1", AssetID: "second/L0/001", Modified: 1}
+	video := library.Photo{ID: "video:1", AssetID: "video/L0/001", Kind: library.VideoKind}
+	scope := lib.SetSystemSearchPhotos([]library.Photo{first, second, video}, true)
 	if scope.ID == local.ID || !scope.IsSystemPhotos() || !scope.Complete {
 		t.Fatalf("unexpected search source: %+v", scope)
 	}
-	if current, photos := lib.SearchSnapshot(); current != scope || !slices.Equal(photos, []server.Photo{first, second}) {
+	if current, photos := lib.SearchSnapshot(); current != scope || !slices.Equal(photos, []library.Photo{first, second}) {
 		t.Fatalf("system photo snapshot = %+v, %+v", current, photos)
 	}
-	if same := lib.SetSystemSearchPhotos([]server.Photo{second, first}, true); same != scope {
+	if same := lib.SetSystemSearchPhotos([]library.Photo{second, first}, true); same != scope {
 		t.Fatal("unchanged photos replaced the search snapshot")
 	}
 
@@ -157,13 +157,13 @@ func TestSystemPhotoIndexUsesAssetIDsAndInvalidatesEdits(t *testing.T) {
 
 	edited := first
 	edited.ID, edited.Modified = "first:2", 2
-	updated := lib.SetSystemSearchPhotos([]server.Photo{edited}, true)
+	updated := lib.SetSystemSearchPhotos([]library.Photo{edited}, true)
 	if updated == scope || updated.ID != scope.ID || lib.ValidateSearchPhoto(scope, first) == nil || lib.ValidateSearchPhoto(updated, edited) != nil {
 		t.Fatal("edited and removed assets should invalidate the previous snapshot")
 	}
 	_, photos = lib.SearchSnapshot()
 	status, pending, removed, err = readIndexState(ctx, db, updated, photos, "test")
-	if err != nil || status.Ready != 0 || !slices.Equal(pending, []server.Photo{edited}) || !slices.Equal(removed, []string{second.AssetID}) {
+	if err != nil || status.Ready != 0 || !slices.Equal(pending, []library.Photo{edited}) || !slices.Equal(removed, []string{second.AssetID}) {
 		t.Fatalf("after edit: ready=%+v, pending=%v, removed=%v, err=%v", status, pending, removed, err)
 	}
 	lib.ClearSystemSearchPhotos()
@@ -227,7 +227,7 @@ func TestContentSearchStagesAndScope(t *testing.T) {
 		t.Fatalf("coarse results not available after rerank failure: %+v", events)
 	}
 	for _, hit := range events[0].Photos {
-		if !slices.ContainsFunc(req.Eligible, func(p server.Photo) bool { return p.ID == hit.ID }) {
+		if !slices.ContainsFunc(req.Eligible, func(p library.Photo) bool { return p.ID == hit.ID }) {
 			t.Fatalf("result outside eligible scope: %s", hit.Name)
 		}
 	}
@@ -311,7 +311,7 @@ func TestIndexMultiDimensionAndVersionRetention(t *testing.T) {
 	}
 
 	// Verify searching with 768d model works cleanly.
-	var got []server.Photo
+	var got []library.Photo
 	if err := service.Search(t.Context(), model, Request{Source: scope, Query: "明亮", Eligible: photos}, func(u Update) {
 		if u.Stage == Ranked {
 			got = u.Photos
@@ -456,7 +456,7 @@ func TestIndexDoesNotDeleteOnSourceDisconnect(t *testing.T) {
 	if err := os.Rename(root, unmounted); err != nil {
 		t.Fatal(err)
 	}
-	if err := service.SyncIndex(t.Context(), model, IndexOptions{}, func(IndexStatus) {}); !errors.Is(err, server.ErrPhotoSourceUnavailable) {
+	if err := service.SyncIndex(t.Context(), model, IndexOptions{}, func(IndexStatus) {}); !errors.Is(err, library.ErrPhotoSourceUnavailable) {
 		t.Fatalf("missing source returned %v", err)
 	}
 	if err := os.Rename(unmounted, root); err != nil {

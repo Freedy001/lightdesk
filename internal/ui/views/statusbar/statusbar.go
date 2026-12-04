@@ -94,7 +94,7 @@ func selectionLoupeContent(a *state.Browser, c *ui.Context, t *ui.Theme, p theme
 				ui.Text(c, fmt.Sprintf("复制失败 %d 张", a.CopyFailures)).
 					FontSize(12.5).FontWeight(500).TextColor(t.Danger).SingleLine().Shrink(0)
 			}
-			if n > 0 && !a.SystemPhotos.Active {
+			if n > 0 && a.SourceCaps().HasFileSizes {
 				ui.Box(c).Size(1, 12).Shrink(0).Background(p.HairlineStrong)
 				ui.Text(c, format.Bytes(a.SelectedBytes)).
 					FontSize(12.5).FontWeight(500).TextColor(p.InkSecondary).SingleLine().Shrink(0).

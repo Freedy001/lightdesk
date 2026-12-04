@@ -6,13 +6,13 @@ import (
 
 	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
-	"lightdesk/internal/server"
+	"lightdesk/internal/library"
 	"lightdesk/internal/ui/icons"
 	"lightdesk/internal/ui/state"
 	"lightdesk/internal/ui/theme"
 )
 
-func loupeDock(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, s loupeStyle, photo server.Photo, winW float32, showBottom bool) {
+func loupeDock(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, s loupeStyle, photo library.Photo, winW float32, showBottom bool) {
 	dockPose := ui.Pose{}
 	if !showBottom {
 		dockPose = ui.Pose{Y: 8, Fade: 1}
@@ -160,7 +160,7 @@ func dockZoomGroup(a *state.Browser, c *ui.Context, t *ui.Theme, s loupeStyle) {
 	})
 }
 
-func dockVideoGroup(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, s loupeStyle, photo server.Photo, winW float32) {
+func dockVideoGroup(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, s loupeStyle, photo library.Photo, winW float32) {
 	dur := a.Preview.VideoDuration
 	if dur <= 0 {
 		dur = photo.Duration

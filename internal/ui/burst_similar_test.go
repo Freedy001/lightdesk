@@ -11,7 +11,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"lightdesk/internal/cull"
-	"lightdesk/internal/server"
+	"lightdesk/internal/library"
 	"lightdesk/internal/ui/state"
 )
 
@@ -45,15 +45,15 @@ func TestSimilarPhotoSearchTagAndReturn(t *testing.T) {
 	writeTestJPEG(t, filepath.Join(dir, "sky2.jpg"), color.RGBA{R: 44, G: 122, B: 226, A: 255}, color.RGBA{R: 236, G: 242, B: 252, A: 255})
 	writeTestJPEG(t, filepath.Join(dir, "red1.jpg"), color.RGBA{R: 210, G: 30, B: 20, A: 255}, color.RGBA{R: 30, G: 10, B: 10, A: 255})
 
-	lib := server.New(cache)
-	res, err := lib.Scan(t.Context(), dir, func(server.Progress) {})
+	lib := library.New(cache)
+	res, err := lib.Scan(t.Context(), dir, func(library.Progress) {})
 	if err != nil {
 		t.Fatal(err)
 	}
 	a := state.New(t.Context(), lib)
 	a.SetLibrary(res)
 
-	var sky1 server.Photo
+	var sky1 library.Photo
 	for _, p := range a.Photos {
 		if p.Name == "sky1.jpg" {
 			sky1 = p
@@ -113,17 +113,17 @@ func TestSimilarPhotoSearchTagAndReturn(t *testing.T) {
 
 func TestBurstCullToggleSettingsAndCompareReview(t *testing.T) {
 	userDir := t.TempDir()
-	a := state.New(t.Context(), server.New(t.TempDir()))
+	a := state.New(t.Context(), library.New(t.TempDir()))
 	if err := a.LoadUserData(userDir); err != nil {
 		t.Fatal(err)
 	}
-	photos := []server.Photo{
+	photos := []library.Photo{
 		{ID: "b1", Name: "b1.jpg", Taken: "2026-12-01 14:00:00", Date: "2026-12-01", Kind: "JPEG"},
 		{ID: "b2", Name: "b2.jpg", Taken: "2026-12-01 14:03:20", Date: "2026-12-01", Kind: "JPEG"},
 		{ID: "b3", Name: "b3.jpg", Taken: "2026-12-01 14:08:45", Date: "2026-12-01", Kind: "JPEG"},
 		{ID: "s1", Name: "s1.jpg", Taken: "2026-12-01 14:08:46", Date: "2026-12-01", Kind: "JPEG"},
 	}
-	a.SetLibrary(server.Result{Root: "/photos", Photos: photos})
+	a.SetLibrary(library.Result{Root: "/photos", Photos: photos})
 	// Pre-populate deterministic scores: b1/b2/b3 share similar dHash (even minutes apart), s1 is visually distinct; b2 is sharpest.
 	a.Cull.Scores["b1"] = cull.FrameScore{PhotoID: "b1", DHash: 0x0000, Sharpness: 45, Exposure: 80, Composite: 53.75, HasHash: true, Analyzed: true}
 	a.Cull.Scores["b2"] = cull.FrameScore{PhotoID: "b2", DHash: 0x000f, Sharpness: 95, Exposure: 92, Composite: 94.25, HasHash: true, Analyzed: true}
@@ -241,15 +241,15 @@ func TestBurstCullToggleSettingsAndCompareReview(t *testing.T) {
 }
 
 func TestHammingChangeCreatesMergeAndSplitMorphAnimation(t *testing.T) {
-	a := state.New(t.Context(), server.New(t.TempDir()))
+	a := state.New(t.Context(), library.New(t.TempDir()))
 	// Order is newest-first: p3 (slot 0), p2 (slot 1), p1 (slot 2), p0 (slot 3).
-	photos := []server.Photo{
+	photos := []library.Photo{
 		{ID: "p0", Name: "p0.jpg", Taken: "2026-12-01 13:59:55", Date: "2026-12-01", Kind: "JPEG"},
 		{ID: "p1", Name: "p1.jpg", Taken: "2026-12-01 14:00:00", Date: "2026-12-01", Kind: "JPEG"},
 		{ID: "p2", Name: "p2.jpg", Taken: "2026-12-01 14:00:05", Date: "2026-12-01", Kind: "JPEG"},
 		{ID: "p3", Name: "p3.jpg", Taken: "2026-12-01 14:00:10", Date: "2026-12-01", Kind: "JPEG"},
 	}
-	a.SetLibrary(server.Result{Root: "/photos", Photos: photos})
+	a.SetLibrary(library.Result{Root: "/photos", Photos: photos})
 	// p1 and p2 are 12 bits apart; p0 and p3 are distinct.
 	a.Cull.Scores["p0"] = cull.FrameScore{PhotoID: "p0", DHash: 0x0f0f0f0f0f0f0f0f, Sharpness: 80, Exposure: 85, Composite: 81.25, HasHash: true, Analyzed: true}
 	a.Cull.Scores["p1"] = cull.FrameScore{PhotoID: "p1", DHash: 0x0000, Sharpness: 90, Exposure: 90, Composite: 90, HasHash: true, Analyzed: true}

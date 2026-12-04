@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"lightdesk/internal/server"
+	"lightdesk/internal/library"
 
 	_ "modernc.org/sqlite"
 )
@@ -72,7 +72,7 @@ type VersionCacheStats struct {
 }
 
 type storedPhoto struct {
-	photo   server.Photo
+	photo   library.Photo
 	vector  []byte
 	failure string
 }
@@ -163,9 +163,9 @@ func (s *Service) SyncIndex(ctx context.Context, model Backend, options IndexOpt
 }
 
 // SyncIndexSnapshot indexes the captured source even when the browser opens another one.
-func (s *Service) SyncIndexSnapshot(ctx context.Context, model Backend, scope server.PhotoSource, photos []server.Photo, options IndexOptions, report func(IndexStatus)) error {
+func (s *Service) SyncIndexSnapshot(ctx context.Context, model Backend, scope library.PhotoSource, photos []library.Photo, options IndexOptions, report func(IndexStatus)) error {
 	if !scope.Available() {
-		return server.ErrPhotoSourceUnavailable
+		return library.ErrPhotoSourceUnavailable
 	}
 	db, err := s.openIndex(ctx)
 	if err != nil {
@@ -196,7 +196,7 @@ func (s *Service) SyncIndexSnapshot(ctx context.Context, model Backend, scope se
 		return err
 	}
 	if !scope.Available() {
-		return server.ErrPhotoSourceUnavailable
+		return library.ErrPhotoSourceUnavailable
 	}
 	if options.Enable {
 		if _, err := db.ExecContext(ctx, "INSERT OR IGNORE INTO search_sources VALUES (?)", scope.ID); err != nil {
@@ -223,14 +223,14 @@ func (s *Service) SyncIndexSnapshot(ctx context.Context, model Backend, scope se
 	}
 	if scope.Complete && len(missing) > 0 {
 		if !scope.Available() {
-			return server.ErrPhotoSourceUnavailable
+			return library.ErrPhotoSourceUnavailable
 		}
 		if err := deleteMissing(ctx, db, scope.ID, missing); err != nil {
 			return err
 		}
 	}
 
-	if runtime, ok := model.(*Runtime); ok && options.Manual && len(pending) > 0 {
+	if runtime, ok := model.(manualIndexBackend); ok && options.Manual && len(pending) > 0 {
 		finish := runtime.beginManualIndex(ctx)
 		defer finish()
 	}
@@ -403,13 +403,13 @@ func isIndexedSource(ctx context.Context, db *sql.DB, scopeID string) (bool, err
 	return enabled, err
 }
 
-func readIndexState(ctx context.Context, db *sql.DB, scope server.PhotoSource, photos []server.Photo, version string) (IndexStatus, []server.Photo, []string, error) {
+func readIndexState(ctx context.Context, db *sql.DB, scope library.PhotoSource, photos []library.Photo, version string) (IndexStatus, []library.Photo, []string, error) {
 	enabled, err := isIndexedSource(ctx, db, scope.ID)
 	status := IndexStatus{Enabled: enabled, Total: len(photos)}
 	if err != nil || !enabled {
 		return status, nil, nil, err
 	}
-	byPath := make(map[string]server.Photo, len(photos))
+	byPath := make(map[string]library.Photo, len(photos))
 	for _, photo := range photos {
 		byPath[photo.SearchKey()] = photo
 	}
@@ -441,7 +441,7 @@ func readIndexState(ctx context.Context, db *sql.DB, scope server.PhotoSource, p
 			status.Failed++
 		}
 	}
-	var pending []server.Photo
+	var pending []library.Photo
 	for _, photo := range photos {
 		if !valid[photo.SearchKey()] {
 			pending = append(pending, photo)
@@ -468,14 +468,19 @@ func deleteMissing(ctx context.Context, db *sql.DB, source string, paths []strin
 	return tx.Commit()
 }
 
-func (s *Service) encodePhoto(ctx context.Context, scope server.PhotoSource, photo server.Photo, model Backend, manual bool) (storedPhoto, error) {
+type manualIndexBackend interface {
+	beginManualIndex(context.Context) func()
+	embedding(ctx context.Context, text string, jpeg []byte, manualIndex bool) ([]float32, error)
+}
+
+func (s *Service) encodePhoto(ctx context.Context, scope library.PhotoSource, photo library.Photo, model Backend, manual bool) (storedPhoto, error) {
 	input, err := s.lib.IndexJPEG(ctx, scope, photo, backendEmbedSide(model))
 	if ctx.Err() != nil {
 		return storedPhoto{}, ctx.Err()
 	}
 	if err != nil {
 		if !scope.Available() {
-			return storedPhoto{}, server.ErrPhotoSourceUnavailable
+			return storedPhoto{}, library.ErrPhotoSourceUnavailable
 		}
 		if scope.ValidateIndexPhoto(photo) != nil {
 			return storedPhoto{}, nil
@@ -486,7 +491,7 @@ func (s *Service) encodePhoto(ctx context.Context, scope server.PhotoSource, pho
 		return storedPhoto{}, err
 	}
 	var values []float32
-	if runtime, ok := model.(*Runtime); ok && manual {
+	if runtime, ok := model.(manualIndexBackend); ok && manual {
 		values, err = runtime.embedding(ctx, "", input, true)
 	} else {
 		values, err = model.Embed(ctx, "", input)
@@ -506,12 +511,12 @@ func (s *Service) encodePhoto(ctx context.Context, scope server.PhotoSource, pho
 	return storedPhoto{photo: photo, vector: blob}, nil
 }
 
-func (s *Service) commitPhotos(ctx context.Context, db *sql.DB, scope server.PhotoSource, version string, batch []storedPhoto, status *IndexStatus) error {
+func (s *Service) commitPhotos(ctx context.Context, db *sql.DB, scope library.PhotoSource, version string, batch []storedPhoto, status *IndexStatus) error {
 	if len(batch) == 0 {
 		return ctx.Err()
 	}
 	if !scope.Available() {
-		return server.ErrPhotoSourceUnavailable
+		return library.ErrPhotoSourceUnavailable
 	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
@@ -565,7 +570,7 @@ func unitVector(values []float32, dims int) ([]float32, error) {
 }
 
 type candidate struct {
-	photo server.Photo
+	photo library.Photo
 	score float64
 }
 
@@ -589,7 +594,7 @@ func (h *candidateHeap) Pop() any {
 	return value
 }
 
-func (s *Service) recall(ctx context.Context, scope server.PhotoSource, version string, dims int, photos []server.Photo, query []float32) ([]server.Photo, error) {
+func (s *Service) recall(ctx context.Context, scope library.PhotoSource, version string, dims int, photos []library.Photo, query []float32) ([]library.Photo, error) {
 	db, err := s.openIndex(ctx)
 	if err != nil {
 		return nil, err
@@ -602,7 +607,7 @@ func (s *Service) recall(ctx context.Context, scope server.PhotoSource, version 
 	if !enabled {
 		return nil, ErrIndexRequired
 	}
-	byPath := make(map[string]server.Photo, len(photos))
+	byPath := make(map[string]library.Photo, len(photos))
 	paths := make([]string, 0, len(photos))
 	for _, photo := range photos {
 		path := photo.SearchKey()
@@ -633,19 +638,19 @@ func (s *Service) recall(ctx context.Context, scope server.PhotoSource, version 
 		}
 	}
 	slices.SortFunc(best, compareCandidates)
-	out := make([]server.Photo, 0, len(best))
+	out := make([]library.Photo, 0, len(best))
 	for _, hit := range best {
 		if s.lib.ValidateSearchPhoto(scope, hit.photo) == nil {
 			out = append(out, hit.photo)
 		}
 	}
 	if !s.lib.SearchSourceAvailable(scope) {
-		return nil, server.ErrPhotoSourceUnavailable
+		return nil, library.ErrPhotoSourceUnavailable
 	}
 	return out, ctx.Err()
 }
 
-func scoreRows(rows *sql.Rows, photos map[string]server.Photo, query []float32, expectedBytes int, best *candidateHeap) error {
+func scoreRows(rows *sql.Rows, photos map[string]library.Photo, query []float32, expectedBytes int, best *candidateHeap) error {
 	for rows.Next() {
 		var path string
 		var size, modified int64

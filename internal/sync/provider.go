@@ -55,6 +55,25 @@ type ChangesPage struct {
 	NextPageToken string
 }
 
+// DefaultRootFolderName is the default name for the application's cloud folder.
+const DefaultRootFolderName = "Lightdesk Photos"
+
+// ConfigurableProvider accepts changes to a provider's credentials and proxy.
+type ConfigurableProvider interface {
+	UpdateConfig(clientID, clientSecret string, proxy ProxyConfig)
+}
+
+// OAuthCredentialProvider resolves user settings against environment and built-in credentials.
+type OAuthCredentialProvider interface {
+	ResolveCredentials(clientID, clientSecret string) (string, string)
+	HasDefaultCredentials() bool
+}
+
+// ProviderMetadata supplies the provider's default app folder name.
+type ProviderMetadata interface {
+	DefaultRootFolderName() string
+}
+
 // RemoteProvider abstracts cloud storage operations (Google Drive v3 first, extensible to S3/WebDAV).
 type RemoteProvider interface {
 	// Name returns the provider identifier (e.g. "gdrive").

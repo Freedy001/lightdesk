@@ -7,13 +7,13 @@ import (
 	_ "github.com/egoist/mygo/native" // Registers the host for ui.NativeView.
 	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
-	"lightdesk/internal/server"
+	"lightdesk/internal/library"
 	"lightdesk/internal/ui/icons"
 	"lightdesk/internal/ui/state"
 	"lightdesk/internal/ui/theme"
 )
 
-func photoStage(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, s loupeStyle, photo server.Photo, stageW, stageH float32) {
+func photoStage(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, s loupeStyle, photo library.Photo, stageW, stageH float32) {
 	bmp := a.PreviewBitmap()
 	cursor := ui.CursorDefault
 	if a.Preview.Panning {
@@ -149,7 +149,7 @@ func compareStage(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette,
 	})
 }
 
-func comparePane(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, s loupeStyle, key string, photoIdx int, photo server.Photo, bmp *ui.Bitmap, isBase, focused bool, paneW, paneH float32) {
+func comparePane(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, s loupeStyle, key string, photoIdx int, photo library.Photo, bmp *ui.Bitmap, isBase, focused bool, paneW, paneH float32) {
 	picked := a.IsSelected(photoIdx)
 	borderCol := s.glassBorder
 	if focused {

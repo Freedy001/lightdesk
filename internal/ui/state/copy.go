@@ -9,8 +9,8 @@ import (
 
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
-	"lightdesk/internal/server"
-	"lightdesk/internal/server/platform"
+	"lightdesk/internal/platform"
+	"lightdesk/internal/library"
 	"lightdesk/internal/ui/copyqueue"
 )
 
@@ -31,7 +31,7 @@ func (a *Browser) ExportDates(dates map[string]bool) {
 	if !a.CanQueueCopy() {
 		return
 	}
-	var items []server.Photo
+	var items []library.Photo
 	for _, p := range a.Photos {
 		if dates[p.Date] {
 			items = append(items, p)
@@ -40,19 +40,19 @@ func (a *Browser) ExportDates(dates map[string]bool) {
 	a.queueCopy(items, true)
 }
 
-func (a *Browser) selectedMedia(includePreview bool) []server.Photo {
+func (a *Browser) selectedMedia(includePreview bool) []library.Photo {
 	indices := a.selectedIndicesOrdered()
 	if len(indices) == 0 && includePreview && a.Preview.Open && a.Preview.Photo >= 0 && a.Preview.Photo < len(a.Photos) {
-		return []server.Photo{a.Photos[a.Preview.Photo]}
+		return []library.Photo{a.Photos[a.Preview.Photo]}
 	}
-	photos := make([]server.Photo, 0, len(indices))
+	photos := make([]library.Photo, 0, len(indices))
 	for _, index := range indices {
 		photos = append(photos, a.Photos[index])
 	}
 	return photos
 }
 
-func (a *Browser) queueCopy(items []server.Photo, byDate bool) {
+func (a *Browser) queueCopy(items []library.Photo, byDate bool) {
 	if !a.CanQueueCopy() || len(items) == 0 {
 		return
 	}
@@ -111,7 +111,7 @@ func (a *Browser) startCopyBatch(q *copyqueue.Queue, clipboard func([]string) er
 	}
 	a.Jobs.Go(func() {
 		var last time.Time
-		report := func(p server.Progress) {
+		report := func(p library.Progress) {
 			if now := time.Now(); now.Sub(last) >= 120*time.Millisecond {
 				last = now
 				a.Update(func() {
@@ -120,14 +120,14 @@ func (a *Browser) startCopyBatch(q *copyqueue.Queue, clipboard func([]string) er
 				})
 			}
 		}
-		var result server.CopyResult
+		var result library.CopyResult
 		var paths []string
 		var err error
 		switch {
 		case clipboard != nil:
-			result, paths, err = server.StageSystemPhotos(q.Ctx, batch.Photos, report)
+			result, paths, err = library.StageSystemPhotos(q.Ctx, batch.Photos, report)
 		case batch.Photos[0].AssetID != "":
-			result, err = server.CopySystemPhotos(q.Ctx, batch.Photos, q.Destination, batch.ByDate, report)
+			result, err = library.CopySystemPhotos(q.Ctx, batch.Photos, q.Destination, batch.ByDate, report)
 		default:
 			ids := make([]string, 0, len(batch.Photos))
 			for _, photo := range batch.Photos {

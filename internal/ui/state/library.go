@@ -2,14 +2,14 @@ package state
 
 import (
 	"lightdesk/internal/cull"
-	"lightdesk/internal/server"
+	"lightdesk/internal/library"
 	"maps"
 	"path/filepath"
 	"slices"
 	"sort"
 )
 
-func (a *Browser) SetLibrary(result server.Result) {
+func (a *Browser) SetLibrary(result library.Result) {
 	if result.Root == "" {
 		a.stopLocalWatch()
 	}
@@ -20,15 +20,14 @@ func (a *Browser) SetLibrary(result server.Result) {
 	a.replaceLibrary(result)
 }
 
-func (a *Browser) replaceLibrary(result server.Result) {
-	a.UndoStack = nil
+func (a *Browser) replaceLibrary(result library.Result) {
+	a.UndoHistory.Clear()
 	a.Gallery.Drag = nil
 	a.stopBurstAnalysis()
 	a.Cull.Scores = make(map[string]cull.FrameScore)
 	a.Cull.Expanded = make(map[string]bool)
 	a.Cull.Groups = nil
 	a.Cull.DisplayItems = nil
-	a.Cull.LastPickSnap = nil
 	a.Root, a.Warnings = result.Root, result.Warnings
 	a.Photos, a.ScanWaiting = nil, nil
 	a.ScanTotal = 0
@@ -48,7 +47,7 @@ func (a *Browser) replaceLibrary(result server.Result) {
 	a.AppendScanPhotos(result.Photos)
 }
 
-func (a *Browser) matches(p server.Photo) bool {
+func (a *Browser) matches(p library.Photo) bool {
 	if a.SidebarTab == FoldersTab {
 		if folder := a.Folders.Selected; folder != "" && filepath.Dir(p.Path) != folder {
 			return false
@@ -62,7 +61,7 @@ func (a *Browser) matches(p server.Photo) bool {
 }
 
 func (a *Browser) compareFiltered(i, j int) int {
-	order := server.ComparePhotos(a.Photos[i], a.Photos[j])
+	order := library.ComparePhotos(a.Photos[i], a.Photos[j])
 	if a.Order == "最早优先" {
 		return -order
 	}
@@ -99,7 +98,7 @@ func (a *Browser) applyBrowseFilters() {
 	}
 }
 
-func (a *Browser) AppendScanPhotos(photos []server.Photo) {
+func (a *Browser) AppendScanPhotos(photos []library.Photo) {
 	if len(photos) == 0 {
 		return
 	}
@@ -179,7 +178,7 @@ func (a *Browser) AppendScanPhotos(photos []server.Photo) {
 }
 
 func (a *Browser) SnapshotLibrary() func() {
-	previous := server.Result{Root: a.Root, Photos: a.Photos, Warnings: a.Warnings}
+	previous := library.Result{Root: a.Root, Photos: a.Photos, Warnings: a.Warnings}
 	folders := a.Folders
 	dates, anchor, chosen := maps.Clone(a.SelectedDates), a.dateAnchor, maps.Clone(a.Selected)
 	bytes := a.SelectedBytes

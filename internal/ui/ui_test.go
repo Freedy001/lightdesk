@@ -18,13 +18,13 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"lightdesk/internal/server"
+	"lightdesk/internal/library"
 )
 
 func TestNativeBrowserInteractions(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	a := state.New(ctx, server.New(t.TempDir()))
+	a := state.New(ctx, library.New(t.TempDir()))
 	updates := make(chan func(), 64)
 	a.Update = func(fn func()) { updates <- fn }
 	source := nativePhotoFixture(t)
@@ -290,7 +290,7 @@ func TestGalleryScrollsBeyondItsVisibleItems(t *testing.T) {
 	a := state.New(context.Background(), nil)
 	for i := range 360 {
 		name := fmt.Sprintf("PHOTO-%03d.JPG", i)
-		a.Photos = append(a.Photos, server.Photo{ID: name, Name: name, Kind: "JPEG"})
+		a.Photos = append(a.Photos, library.Photo{ID: name, Name: name, Kind: "JPEG"})
 	}
 	a.ApplyFilters()
 	tt := ui.NewTester(rootView(a), 860, 580)
@@ -364,11 +364,11 @@ func nativePhotoFixture(t *testing.T) string {
 func TestScanBatchesUpdateTheGalleryWithoutLosingSelection(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	a := state.New(ctx, server.New(t.TempDir()))
+	a := state.New(ctx, library.New(t.TempDir()))
 	a.Update = func(func()) {}
-	first := server.Photo{ID: "first", Name: "first.JPG", Taken: "2026-10-25 12:00:00", Date: "2026-10-25", Kind: "JPEG"}
-	next := server.Photo{ID: "next", Name: "next.JPG", Taken: "2026-10-26 12:00:00", Date: "2026-10-26", Kind: "JPEG"}
-	a.SetLibrary(server.Result{Root: t.TempDir(), Photos: []server.Photo{first}})
+	first := library.Photo{ID: "first", Name: "first.JPG", Taken: "2026-10-25 12:00:00", Date: "2026-10-25", Kind: "JPEG"}
+	next := library.Photo{ID: "next", Name: "next.JPG", Taken: "2026-10-26 12:00:00", Date: "2026-10-26", Kind: "JPEG"}
+	a.SetLibrary(library.Result{Root: t.TempDir(), Photos: []library.Photo{first}})
 	a.Task = "扫描照片"
 	tt := ui.NewTester(rootView(a), 860, 580)
 	item, ok := tt.AccessByRole(ui.RoleListItem, first.Name)
@@ -377,7 +377,7 @@ func TestScanBatchesUpdateTheGalleryWithoutLosingSelection(t *testing.T) {
 	}
 	x, y := item.Bounds.X+item.Bounds.W/2, item.Bounds.Y+item.Bounds.H/2
 	tt.Press(x, y)
-	a.AppendScanPhotos([]server.Photo{next})
+	a.AppendScanPhotos([]library.Photo{next})
 	tt.Frame()
 	if _, ok := tt.AccessByRole(ui.RoleListItem, next.Name); ok {
 		t.Fatal("batch reordered the photos during pointer capture")
@@ -394,9 +394,9 @@ func TestScanBatchesUpdateTheGalleryWithoutLosingSelection(t *testing.T) {
 func TestScanPlaceholdersReserveTheGridWithoutSelectingUnloadedPhotos(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	a := state.New(ctx, server.New(t.TempDir()))
+	a := state.New(ctx, library.New(t.TempDir()))
 	a.Update = func(func()) {}
-	a.SetLibrary(server.Result{Root: t.TempDir()})
+	a.SetLibrary(library.Result{Root: t.TempDir()})
 	a.Task = "扫描照片"
 	a.ScanTotal = 360
 	tt := ui.NewTester(rootView(a), 860, 580)
@@ -412,7 +412,7 @@ func TestScanPlaceholdersReserveTheGridWithoutSelectingUnloadedPhotos(t *testing
 
 	// Showing a ready photo in the grid must not shrink the scroll extent.
 	fullExtent := a.Gallery.Scroll.MaxY
-	a.AppendScanPhotos([]server.Photo{{ID: "ready", Name: "ready.JPG", Kind: "JPEG",
+	a.AppendScanPhotos([]library.Photo{{ID: "ready", Name: "ready.JPG", Kind: "JPEG",
 		Taken: "2026-10-26 12:00:00", Date: "2026-10-26"}})
 	tt.Frame()
 	if _, ok := tt.AccessByRole(ui.RoleListItem, "ready.JPG"); !ok || a.Gallery.Scroll.MaxY != fullExtent {
@@ -442,7 +442,7 @@ func TestCopyStatusFitsOneRowAtMinimumWindowWidth(t *testing.T) {
 	now := tt.Now()
 	q := &copyqueue.Queue{
 		Started: now.Add(-2 * time.Second), Total: 234, TotalBytes: 128 << 20,
-		Progress: server.Progress{Done: 9, BytesDone: 32 << 20, Transferred: 32 << 20},
+		Progress: library.Progress{Done: 9, BytesDone: 32 << 20, Transferred: 32 << 20},
 	}
 	q.RecordSpeedSample(q.Started, 0)
 	q.RecordSpeedSample(now, q.Progress.Transferred)
@@ -482,7 +482,7 @@ func TestCopyStatusFitsOneRowAtMinimumWindowWidth(t *testing.T) {
 func TestClipboardProgressAnimatesInAndOut(t *testing.T) {
 	a := state.New(t.Context(), nil)
 	a.SystemPhotos.Active = true
-	a.SetLibrary(server.Result{Photos: []server.Photo{{ID: "photo", AssetID: "asset", Name: "照片"}}})
+	a.SetLibrary(library.Result{Photos: []library.Photo{{ID: "photo", AssetID: "asset", Name: "照片"}}})
 	a.SetSelected(0, true)
 	view := ui.NewTester(rootView(a), 860, 580)
 	footer := func() []byte {
@@ -526,7 +526,7 @@ func TestClipboardProgressAnimatesInAndOut(t *testing.T) {
 func TestSystemPhotosCopyOptionsInContextMenu(t *testing.T) {
 	a := state.New(t.Context(), nil)
 	a.SystemPhotos.Active = true
-	a.SetLibrary(server.Result{Photos: []server.Photo{{ID: "photo", AssetID: "asset", Name: "系统相片样本"}}})
+	a.SetLibrary(library.Result{Photos: []library.Photo{{ID: "photo", AssetID: "asset", Name: "系统相片样本"}}})
 	view := ui.NewTester(rootView(a), 860, 580)
 	if err := view.RightClick("系统相片样本"); err != nil {
 		t.Fatal(err)
@@ -540,7 +540,7 @@ func TestSystemPhotosCopyOptionsInContextMenu(t *testing.T) {
 
 func TestContentHuggingSelectionPill(t *testing.T) {
 	a := state.New(context.Background(), nil)
-	a.Photos = []server.Photo{
+	a.Photos = []library.Photo{
 		{ID: "p1", Name: "DSC00001.JPG", Size: 4_800_000, Date: "2026-10-25", Kind: "JPEG"},
 		{ID: "p2", Name: "DSC00002.ARW", Size: 34_200_000, Date: "2026-10-25", Kind: "RAW"},
 	}

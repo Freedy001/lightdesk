@@ -11,7 +11,7 @@ import (
 	"slices"
 	"testing"
 
-	"lightdesk/internal/server"
+	"lightdesk/internal/library"
 )
 
 func TestSimilarThumbnailsWithoutIndex(t *testing.T) {
@@ -42,10 +42,10 @@ func TestSimilarThumbnailsWithoutIndex(t *testing.T) {
 		}
 	}
 	writePhoto(t, filepath.Join(root, "removed.png"), 120)
-	lib := server.New(cache)
+	lib := library.New(cache)
 	scanPhotos(t, lib, root)
 	scope, photos := lib.SearchSnapshot()
-	byName := make(map[string]server.Photo)
+	byName := make(map[string]library.Photo)
 	for _, photo := range photos {
 		byName[photo.Name] = photo
 	}
@@ -57,7 +57,7 @@ func TestSimilarThumbnailsWithoutIndex(t *testing.T) {
 	samePath.ID = "fake-target-alias"
 	sameID := byName["different.png"]
 	sameID.ID = target.ID
-	eligible := append(photos, samePath, sameID, byName["exact.png"], server.Photo{ID: "video", Kind: server.VideoKind})
+	eligible := append(photos, samePath, sameID, byName["exact.png"], library.Photo{ID: "video", Kind: library.VideoKind})
 	req := SimilarRequest{Source: scope, Target: target, Eligible: eligible}
 	service := New(lib)
 	got, err := service.SearchSimilar(t.Context(), nil, req)
@@ -85,7 +85,7 @@ func TestSimilarUsesIndexedAndOnDemandTargetVectors(t *testing.T) {
 		t.Fatal(err)
 	}
 	scope, photos := lib.SearchSnapshot()
-	target := photos[slices.IndexFunc(photos, func(p server.Photo) bool { return p.Name == "photo-26.png" })]
+	target := photos[slices.IndexFunc(photos, func(p library.Photo) bool { return p.Name == "photo-26.png" })]
 	req := SimilarRequest{Source: scope, Target: target, Eligible: photos}
 	model.images = 0
 	got, err := service.SearchSimilar(t.Context(), model, req)

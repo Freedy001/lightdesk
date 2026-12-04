@@ -1,11 +1,12 @@
 package search
 
 import (
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"lightdesk/internal/ui/usersettings"
 )
 
 type BackendMode string
@@ -152,14 +153,10 @@ func LoadConfig(configPath string) (Config, error) {
 	if configPath == "" {
 		return cfg, nil
 	}
-	data, err := os.ReadFile(configPath)
-	if errors.Is(err, os.ErrNotExist) {
-		return cfg, nil
-	}
-	if err != nil {
-		return cfg, err
-	}
-	if err := json.Unmarshal(data, &cfg); err != nil {
+	if err := usersettings.ReadJSON(configPath, &cfg); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return cfg, nil
+		}
 		return DefaultConfig(), err
 	}
 	if cfg.Schema < configSchema && cfg.Embed.Filename == "" {
@@ -175,11 +172,13 @@ func LoadConfig(configPath string) (Config, error) {
 // MarshalConfig encodes cfg as formatted JSON.
 func MarshalConfig(cfg Config) ([]byte, error) {
 	cfg.Schema = configSchema
-	data, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		return nil, err
-	}
-	return append(data, '\n'), nil
+	return usersettings.MarshalJSON(cfg, "  ")
+}
+
+// WriteConfig atomically replaces the persisted search settings.
+func WriteConfig(path string, cfg Config) error {
+	cfg.Schema = configSchema
+	return usersettings.WriteJSON(path, cfg, "  ")
 }
 
 // DefaultModelsDir returns the default local model storage path inside the app data dir.

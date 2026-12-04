@@ -10,9 +10,57 @@ import (
 	"testing/synctest"
 	"time"
 
-	"lightdesk/internal/server"
+	"lightdesk/internal/library"
 	ldsync "lightdesk/internal/sync"
 )
+
+type testConfigurableProvider struct {
+	ldsync.RemoteProvider
+	id, secret string
+	proxy      ldsync.ProxyConfig
+}
+
+func (*testConfigurableProvider) IsAuthenticated() bool { return false }
+
+func (p *testConfigurableProvider) UpdateConfig(id, secret string, proxy ldsync.ProxyConfig) {
+	p.id, p.secret, p.proxy = id, secret, proxy
+}
+
+func (*testConfigurableProvider) ResolveCredentials(id, secret string) (string, string) {
+	return id, secret
+}
+
+func (*testConfigurableProvider) HasDefaultCredentials() bool   { return true }
+func (*testConfigurableProvider) DefaultRootFolderName() string { return "Test Photos" }
+
+func TestCloudSyncUsesInjectedProviderCapabilities(t *testing.T) {
+	a := New(t.Context(), library.New(t.TempDir()))
+	a.Update = func(func()) {}
+	dir := t.TempDir()
+	if err := a.LoadUserData(dir); err != nil {
+		t.Fatal(err)
+	}
+	provider := &testConfigurableProvider{}
+	a.Sync.ProviderFactory = func(cfg ldsync.Config, tokenFile string) ldsync.RemoteProvider {
+		if cfg.DeviceID != a.Sync.Config.DeviceID || tokenFile != filepath.Join(dir, "gdrive-token.json") {
+			t.Fatalf("unexpected factory inputs: device ID %q, token path %q", cfg.DeviceID, tokenFile)
+		}
+		return provider
+	}
+	a.StartCloudSync()
+	defer a.CloseCloudSync()
+	if a.Sync.provider != provider || !a.SyncHasDefaultCredentials() || a.SyncRootFolderName() != "Test Photos" {
+		t.Fatal("cloud sync did not use injected provider metadata")
+	}
+	a.SignInGoogleDrive()
+	if !a.Sync.OAuthConfigOpen || a.Sync.AuthErr == "" || a.Sync.AuthBusy {
+		t.Fatal("cloud sync did not handle missing resolved credentials")
+	}
+	a.SaveSyncOAuthCredentials(" client ", " secret ")
+	if provider.id != "client" || provider.secret != "secret" || provider.proxy != a.Sync.Config.Proxy {
+		t.Fatal("cloud sync did not update the injected provider configuration")
+	}
+}
 
 func TestSyncDevicePublishCoalescesAndRetries(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -127,7 +175,7 @@ func TestSyncDevicePublishesStoredProgressAfterRestart(t *testing.T) {
 
 	// The original process stopped after syncing and before publishing.
 	ctx, cancel := context.WithCancel(t.Context())
-	a := New(ctx, server.New(t.TempDir()))
+	a := New(ctx, library.New(t.TempDir()))
 	reopened, err := ldsync.OpenStore(db)
 	if err != nil {
 		cancel()
@@ -157,7 +205,7 @@ func TestSyncDevicePublishesStoredProgressAfterRestart(t *testing.T) {
 
 func TestSyncDeviceListRefreshAndAccountIsolation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
-	a := New(ctx, server.New(t.TempDir()))
+	a := New(ctx, library.New(t.TempDir()))
 	defer func() {
 		cancel()
 		a.Jobs.Wait()

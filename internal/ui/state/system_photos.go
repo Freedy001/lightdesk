@@ -7,9 +7,9 @@ import (
 	"slices"
 	"time"
 
+	"lightdesk/internal/platform"
 	"lightdesk/internal/search"
-	"lightdesk/internal/server"
-	"lightdesk/internal/server/platform"
+	"lightdesk/internal/library"
 )
 
 const SystemPhotosName = "系统照片图库"
@@ -41,7 +41,7 @@ func (a *Browser) OpenSystemPhotos() {
 	a.SidebarTab = DatesTab
 	a.Kind = AllPhotos
 	a.Status = ""
-	a.SetLibrary(server.Result{})
+	a.SetLibrary(library.Result{})
 	a.startSystemPhotos("")
 }
 
@@ -131,7 +131,7 @@ func (a *Browser) systemPhotosFailed(message string) {
 		a.Search.photoIndexState.stop()
 	}
 	a.resetSystemSearch()
-	a.SetLibrary(server.Result{})
+	a.SetLibrary(library.Result{})
 }
 
 func (a *Browser) leaveSystemPhotos() {
@@ -142,7 +142,7 @@ func (a *Browser) leaveSystemPhotos() {
 	s.cancel()
 	a.resetSystemSearch()
 	*s = SystemPhotosState{}
-	a.SetLibrary(server.Result{})
+	a.SetLibrary(library.Result{})
 }
 
 func (a *Browser) OpenSystemAlbum(id string) {
@@ -182,14 +182,14 @@ func (a *Browser) reloadSystemPhotos(libraryChanged bool) {
 	album, includeLibrary := s.requested, s.libraryDirty
 	a.Jobs.Go(func() {
 		snapshot, err := platform.ReadSystemPhotos(ctx, album, includeLibrary)
-		var media, library []server.Photo
+		var media, libPhotos []library.Photo
 		if err == nil {
 			media = systemMedia(ctx, snapshot.Assets)
-			slices.SortFunc(media, server.ComparePhotos)
+			slices.SortFunc(media, library.ComparePhotos)
 			if snapshot.Album == "" {
-				library = media
+				libPhotos = media
 			} else if snapshot.LibraryAssets != nil {
-				library = systemMedia(ctx, snapshot.LibraryAssets)
+				libPhotos = systemMedia(ctx, snapshot.LibraryAssets)
 			}
 		}
 		a.Update(func() {
@@ -203,7 +203,7 @@ func (a *Browser) reloadSystemPhotos(libraryChanged bool) {
 				return
 			}
 			s.libraryDirty = false
-			refreshIndex := library != nil && a.setSystemSearchPhotos(library, snapshot.Complete)
+			refreshIndex := libPhotos != nil && a.setSystemSearchPhotos(libPhotos, snapshot.Complete)
 			changed := a.applySystemPhotos(snapshot, media)
 			if refreshIndex {
 				a.refreshSearchIndex(search.IndexOptions{})
@@ -216,8 +216,8 @@ func (a *Browser) reloadSystemPhotos(libraryChanged bool) {
 	})
 }
 
-func systemMedia(ctx context.Context, assets []platform.SystemPhoto) []server.Photo {
-	media := make([]server.Photo, 0, len(assets))
+func systemMedia(ctx context.Context, assets []platform.SystemPhoto) []library.Photo {
+	media := make([]library.Photo, 0, len(assets))
 	for _, asset := range assets {
 		if ctx.Err() != nil {
 			return nil
@@ -231,7 +231,7 @@ func (a *Browser) resetSystemSearch() {
 	a.suspendSearchForScan()
 	a.ClearContentSearch()
 	s := &a.Search
-	s.setIndexSource(server.PhotoSource{})
+	s.setIndexSource(library.PhotoSource{})
 	s.IndexPopoverOpen = false
 	s.cacheEpoch++
 	s.OldCache = search.VersionCacheStats{}
@@ -240,7 +240,7 @@ func (a *Browser) resetSystemSearch() {
 	}
 }
 
-func (a *Browser) setSystemSearchPhotos(photos []server.Photo, complete bool) bool {
+func (a *Browser) setSystemSearchPhotos(photos []library.Photo, complete bool) bool {
 	if a.Lib == nil {
 		return false
 	}
@@ -255,10 +255,10 @@ func (a *Browser) setSystemSearchPhotos(photos []server.Photo, complete bool) bo
 	return true
 }
 
-func systemPhoto(asset platform.SystemPhoto) server.Photo {
+func systemPhoto(asset platform.SystemPhoto) library.Photo {
 	kind := "照片"
 	if asset.Video {
-		kind = server.VideoKind
+		kind = library.VideoKind
 	}
 	date, taken, name := "日期未知", "日期未知", kind
 	if !asset.Created.IsZero() {
@@ -271,14 +271,14 @@ func systemPhoto(asset platform.SystemPhoto) server.Photo {
 	if !asset.Modified.IsZero() {
 		edited = asset.Modified.UnixNano()
 	}
-	return server.Photo{
+	return library.Photo{
 		ID: fmt.Sprintf("photos:%s:%d", asset.ID, edited), AssetID: asset.ID, Name: name,
 		Date: date, Taken: taken, DateSource: SystemPhotosName, Kind: kind, Duration: asset.Duration,
 		Width: asset.Width, Height: asset.Height, Modified: edited,
 	}
 }
 
-func (a *Browser) applySystemPhotos(snapshot platform.SystemPhotosSnapshot, media []server.Photo) bool {
+func (a *Browser) applySystemPhotos(snapshot platform.SystemPhotosSnapshot, media []library.Photo) bool {
 	s := &a.SystemPhotos
 	s.Loading, s.Albums = false, snapshot.Albums
 	sameAlbum := snapshot.Album == s.Album
@@ -291,13 +291,13 @@ func (a *Browser) applySystemPhotos(snapshot platform.SystemPhotosSnapshot, medi
 	for i, order := range a.Selected {
 		selected[a.Photos[i].AssetID] = order
 	}
-	active := server.Photo{}
+	active := library.Photo{}
 	if a.Preview.Open {
 		active = a.Photos[a.Preview.Photo]
 	}
 	dates, anchor := maps.Clone(a.SelectedDates), a.dateAnchor
 	scroll, datesScroll := a.Gallery.Scroll.Y, a.Gallery.Dates.Y
-	a.replaceLibrary(server.Result{Photos: media})
+	a.replaceLibrary(library.Result{Photos: media})
 	if sameAlbum {
 		for date := range dates {
 			if a.dateCounts[date] == 0 {

@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"lightdesk/internal/server"
+	"lightdesk/internal/library"
 	"lightdesk/internal/ui/state"
 )
 
@@ -58,7 +58,7 @@ func TestBrowseFoldersAndShootingDates(t *testing.T) {
 		}
 	}
 
-	a := state.New(t.Context(), server.New(t.TempDir()))
+	a := state.New(t.Context(), library.New(t.TempDir()))
 	updates := make(chan func(), 16)
 	a.Update = func(fn func()) {
 		select {
@@ -120,7 +120,7 @@ func TestBrowseFoldersAndShootingDates(t *testing.T) {
 	expectPhotos("inner.jpg")
 
 	restore := a.SnapshotLibrary()
-	a.SetLibrary(server.Result{Root: t.TempDir()})
+	a.SetLibrary(library.Result{Root: t.TempDir()})
 	restore()
 	tt.Frame()
 	expectPhotos("inner.jpg")
@@ -161,7 +161,7 @@ func TestSidebarRenamesFolderInPlace(t *testing.T) {
 	if err := os.WriteFile(oldPath, makeTestPNG(t), 0600); err != nil {
 		t.Fatal(err)
 	}
-	lib := server.New(t.TempDir())
+	lib := library.New(t.TempDir())
 	a := state.New(t.Context(), lib)
 	updates := make(chan func(), 64)
 	a.Update = func(fn func()) { updates <- fn }

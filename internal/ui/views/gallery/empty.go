@@ -29,7 +29,7 @@ func Empty(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, topIns
 				ui.Text(c, "无法打开系统照片图库").FontSize(18).FontWeight(600)
 				ui.Text(c, a.SystemPhotos.Error).FontSize(12.5).TextColor(t.TextMuted).TextAlign(ui.Center)
 				ui.Button(c, "重试").OnClick(a.RetrySystemPhotos)
-			case !a.SystemPhotos.Active && a.Root == "":
+			case a.SourceCaps().HasFolders && a.Root == "":
 				ui.Text(c, "打开相机或照片文件夹").FontSize(19).FontWeight(600)
 				ui.Text(c, "连接 A7C 时，请将 USB 连接模式设为「海量存储器」。").
 					FontSize(12.5).TextColor(t.TextMuted).TextAlign(ui.Center)
@@ -64,7 +64,7 @@ func Empty(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, topIns
 				default:
 					ui.Text(c, "输入描述并搜索").FontSize(18).FontWeight(600)
 				}
-			case a.SystemPhotos.Active:
+			case !a.SourceCaps().HasFolders:
 				ui.Text(c, "没有符合条件的照片或视频").FontSize(18).FontWeight(600)
 			case len(a.Photos) == 0 || folder != "" && a.Folders.Counts[folder] == 0:
 				ui.Text(c, "这个文件夹中没有照片").FontSize(18).FontWeight(600)
@@ -89,8 +89,7 @@ func loadingLabel(a *state.Browser) string {
 		return "正在读取照片…"
 	case a.SystemPhotos.Active && a.SystemPhotos.Loading:
 		return "正在读取系统照片图库…"
-	case !a.SystemPhotos.Active && a.Root != "" && !a.Search.Offline &&
-		a.Search.SimilarPhoto != nil && a.Search.Phase == state.SearchRecalling:
+	case a.SimilarResultsActive() && a.Root != "" && !a.Search.Offline && a.Search.Phase == state.SearchRecalling:
 		return "正在查找相似图片…"
 	case !a.Search.Offline && a.Search.Submitted != "" && a.Search.Phase == state.SearchRecalling:
 		return "正在查找照片…"

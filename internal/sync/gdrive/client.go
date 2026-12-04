@@ -30,7 +30,7 @@ import (
 )
 
 const (
-	DefaultRootFolderName = "Lightdesk Photos"
+	DefaultRootFolderName = sync.DefaultRootFolderName
 	folderMIME            = "application/vnd.google-apps.folder"
 	fileFields            = "id,name,mimeType,parents,size,md5Checksum,modifiedTime,createdTime,headRevisionId,version,trashed,appProperties"
 	maxAttempts           = 5
@@ -72,7 +72,12 @@ type Provider struct {
 	writes      writeLimiter
 }
 
-var _ sync.RemoteProvider = (*Provider)(nil)
+var (
+	_ sync.RemoteProvider          = (*Provider)(nil)
+	_ sync.ConfigurableProvider    = (*Provider)(nil)
+	_ sync.OAuthCredentialProvider = (*Provider)(nil)
+	_ sync.ProviderMetadata        = (*Provider)(nil)
+)
 
 func NewProvider(opts Options) *Provider {
 	if opts.APIBaseURL == "" {
@@ -106,8 +111,10 @@ func NewProvider(opts Options) *Provider {
 
 func (p *Provider) Name() string { return "gdrive" }
 
+func (p *Provider) DefaultRootFolderName() string { return DefaultRootFolderName }
+
 func (p *Provider) UpdateConfig(clientID, clientSecret string, proxy sync.ProxyConfig) {
-	id, secret := resolveCredentials(clientID, clientSecret)
+	id, secret := p.ResolveCredentials(clientID, clientSecret)
 	proxy.Mode = proxy.Mode.Normalize()
 	proxy.Address = strings.TrimSpace(proxy.Address)
 

@@ -1,13 +1,13 @@
 package sync
 
 import (
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/google/uuid"
+	"lightdesk/internal/ui/usersettings"
 )
 
 func deviceName() string {
@@ -61,14 +61,10 @@ func normalizePair(p *SyncPair) {
 
 func ReadConfig(path string) (Config, error) {
 	cfg := DefaultConfig()
-	data, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return cfg, nil
-	}
-	if err != nil {
-		return Config{}, err
-	}
-	if err := json.Unmarshal(data, &cfg); err != nil {
+	if err := usersettings.ReadJSON(path, &cfg); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return cfg, nil
+		}
 		return Config{}, err
 	}
 	cfg.Normalize()
@@ -78,24 +74,10 @@ func ReadConfig(path string) (Config, error) {
 func WriteConfig(path string, cfg Config) error {
 	cfg.Pairs = append([]SyncPair(nil), cfg.Pairs...)
 	cfg.Normalize()
-	data, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
 	}
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(dir, "."+filepath.Base(path)+"-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	_, writeErr := f.Write(append(data, '\n'))
-	if err := errors.Join(writeErr, f.Close()); err != nil {
-		return err
-	}
-	return os.Rename(f.Name(), path)
+	return usersettings.WriteJSON(path, cfg, "  ")
 }
 
 func (c *Config) UpsertPair(p SyncPair) SyncPair {

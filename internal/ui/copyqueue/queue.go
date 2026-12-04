@@ -6,7 +6,8 @@ import (
 	"math"
 	"time"
 
-	"lightdesk/internal/server"
+	"lightdesk/internal/library"
+	"lightdesk/internal/transferrate"
 	"lightdesk/internal/ui/format"
 )
 
@@ -19,14 +20,9 @@ type key struct {
 
 // Batch is a group of deduplicated photos sharing the same byDate setting.
 type Batch struct {
-	Photos []server.Photo
+	Photos []library.Photo
 	Bytes  int64
 	ByDate bool
-}
-
-type speedSample struct {
-	at          time.Time
-	transferred int64
 }
 
 // Queue manages sequential copy batches, progress, speed sampling, and ETA.
@@ -41,9 +37,9 @@ type Queue struct {
 
 	Total, Settled           int
 	TotalBytes, SettledBytes int64
-	Progress                 server.Progress
-	Result                   server.CopyResult
-	speedSamples             []speedSample
+	Progress                 library.Progress
+	Result                   library.CopyResult
+	speedSamples             transferrate.Window[struct{}]
 }
 
 // New creates a new Queue targeting destination.
@@ -60,7 +56,7 @@ func New(ctx context.Context, destination string, started time.Time) *Queue {
 
 // Enqueue appends any unseen items as a new batch and reports whether the queue
 // transitioned from empty to non-empty (i.e. the caller should start processing).
-func (q *Queue) Enqueue(photos []server.Photo, byDate bool) (shouldStart bool) {
+func (q *Queue) Enqueue(photos []library.Photo, byDate bool) (shouldStart bool) {
 	if q.seen == nil {
 		q.seen = make(map[key]bool)
 	}
@@ -96,7 +92,7 @@ func (q *Queue) NextBatch() (Batch, bool) {
 	batch := q.pending[0]
 	q.pending[0] = Batch{}
 	q.pending = q.pending[1:]
-	q.Progress = server.Progress{}
+	q.Progress = library.Progress{}
 	return batch, true
 }
 
@@ -106,7 +102,7 @@ func (q *Queue) HasPending() bool {
 }
 
 // SettleBatch folds a finished batch result into the cumulative totals.
-func (q *Queue) SettleBatch(batch Batch, result server.CopyResult, finished time.Time) {
+func (q *Queue) SettleBatch(batch Batch, result library.CopyResult, finished time.Time) {
 	q.Result.Copied += result.Copied
 	q.Result.Skipped += result.Skipped
 	q.Result.Transferred += result.Transferred
@@ -140,43 +136,15 @@ func (q *Queue) Status(err error) string {
 
 // RecordSpeedSample appends a transferred-byte sample and prunes old ones outside the window.
 func (q *Queue) RecordSpeedSample(at time.Time, transferred int64) {
-	// Keep one sample at or before the window boundary as a baseline.
-	cutoff := at.Add(-speedWindow)
-	first := 0
-	for first+1 < len(q.speedSamples) && !q.speedSamples[first+1].at.After(cutoff) {
-		first++
-	}
-	if first > 0 {
-		q.speedSamples = append(q.speedSamples[:0], q.speedSamples[first:]...)
-	}
-	q.speedSamples = append(q.speedSamples, speedSample{at, transferred})
+	q.speedSamples.RecordTotal(at, transferred, speedWindow)
 }
 
 // TransferSpeed computes the recent sliding-window throughput string.
 func (q *Queue) TransferSpeed(now time.Time) string {
-	if len(q.speedSamples) == 0 {
+	rate, ok := q.speedSamples.TotalRate(now, speedWindow, 400*time.Millisecond)
+	if !ok {
 		return "— MB/s"
 	}
-	latest := q.speedSamples[len(q.speedSamples)-1]
-	if now.Before(latest.at) {
-		now = latest.at
-	}
-	if now.Sub(latest.at) >= speedWindow {
-		return "0 KB/s"
-	}
-	cutoff := now.Add(-speedWindow)
-	base := q.speedSamples[0]
-	for _, sample := range q.speedSamples[1:] {
-		if sample.at.After(cutoff) {
-			break
-		}
-		base = sample
-	}
-	elapsed := min(now.Sub(base.at), speedWindow)
-	if elapsed < 400*time.Millisecond || len(q.speedSamples) < 2 {
-		return "— MB/s"
-	}
-	rate := float64(latest.transferred-base.transferred) / elapsed.Seconds()
 	switch {
 	case rate >= 1<<30:
 		return fmt.Sprintf("%.1f GB/s", rate/(1<<30))

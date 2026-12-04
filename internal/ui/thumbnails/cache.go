@@ -7,8 +7,8 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	_ "golang.org/x/image/tiff" // Register TIFF for the MyGo bitmap decoder.
-	"lightdesk/internal/server"
-	"lightdesk/internal/server/platform"
+	"lightdesk/internal/platform"
+	"lightdesk/internal/library"
 )
 
 const (
@@ -18,7 +18,7 @@ const (
 	// DefaultMaxItems caps cache entries even for tiny images or failed markers.
 	DefaultMaxItems = 2500
 	// DefaultGridSide is the default longest-edge target when callers omit a size.
-	DefaultGridSide = server.GridThumbnailCacheSide
+	DefaultGridSide = library.GridThumbnailCacheSide
 )
 
 // Item holds a decoded thumbnail bitmap (nil if decoding failed).
@@ -36,7 +36,7 @@ type cacheEntry struct {
 }
 
 type thumbJob struct {
-	photo   server.Photo
+	photo   library.Photo
 	maxSide int
 }
 
@@ -64,7 +64,7 @@ type runState struct {
 	flushPending bool
 	workers      int
 	jobSeq       uint64
-	lib          *server.Library
+	lib          *library.Library
 	update       func(func())
 	notify       chan struct{}
 }
@@ -175,14 +175,14 @@ func (c *Cache) Flush() {
 }
 
 // Request ensures visible photos have thumbnails queued up to workers concurrency.
-func (c *Cache) Request(visible []server.Photo, workers int, lib *server.Library, update func(func())) {
+func (c *Cache) Request(visible []library.Photo, workers int, lib *library.Library, update func(func())) {
 	c.RequestGrid(visible, nil, DefaultGridSide, workers, lib, update)
 }
 
 // RequestGrid queues visible photos at highest priority followed by prefetch photos
 // at target maxSide, cancels in-flight loads outside the active window, and drives
 // an independent background worker pool decoupled from display VSync.
-func (c *Cache) RequestGrid(visible, prefetch []server.Photo, maxSide, workers int, lib *server.Library, update func(func())) {
+func (c *Cache) RequestGrid(visible, prefetch []library.Photo, maxSide, workers int, lib *library.Library, update func(func())) {
 	run := c.run
 	if run == nil || run.ctx.Err() != nil || lib == nil || update == nil {
 		return
@@ -499,13 +499,13 @@ func (c *Cache) evict() {
 }
 
 // ReadGrid loads a grid-sized thumbnail bitmap for photo at DefaultGridSide.
-func ReadGrid(ctx context.Context, lib *server.Library, photo server.Photo) (*ui.Bitmap, error) {
+func ReadGrid(ctx context.Context, lib *library.Library, photo library.Photo) (*ui.Bitmap, error) {
 	return ReadGridSized(ctx, lib, photo, DefaultGridSide)
 }
 
 // ReadGridSized loads a grid thumbnail bitmap bounded by maxSide using the
 // unified disk-cached native decode path.
-func ReadGridSized(ctx context.Context, lib *server.Library, photo server.Photo, maxSide int) (*ui.Bitmap, error) {
+func ReadGridSized(ctx context.Context, lib *library.Library, photo library.Photo, maxSide int) (*ui.Bitmap, error) {
 	if maxSide <= 0 {
 		maxSide = DefaultGridSide
 	}
@@ -520,7 +520,7 @@ func ReadGridSized(ctx context.Context, lib *server.Library, photo server.Photo,
 }
 
 // ReadBitmap loads and scales a preview bitmap from lib.
-func ReadBitmap(ctx context.Context, lib *server.Library, id string, maxSide int) (*ui.Bitmap, error) {
+func ReadBitmap(ctx context.Context, lib *library.Library, id string, maxSide int) (*ui.Bitmap, error) {
 	if rgba, err := lib.DecodePreview(ctx, id, maxSide); err != nil {
 		return nil, err
 	} else if rgba != nil {

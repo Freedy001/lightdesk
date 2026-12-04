@@ -156,7 +156,7 @@ func photoCard(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, po
 			}
 			a.OpenPreview(i, filteredPos)
 		}
-		if !photo.IsVideo() && !a.SystemPhotos.Active {
+		if !photo.IsVideo() && a.SourceCaps().SupportsSimilarSearch {
 			if m.Item("查找相似图片").Chosen() {
 				a.FindSimilarPhotos(photo)
 			}

@@ -283,9 +283,8 @@ func TestTransferSpeedUsesChunkDuration(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			end := start.Add(tc.chunkTime)
-			e := Engine{speedStartedAt: start, activeUploads: 1, samples: []speedSample{
-				{at: end, bytes: chunk, elapsed: tc.chunkTime, direction: DirectionUpload},
-			}}
+			e := Engine{speedStartedAt: start, activeUploads: 1}
+			e.samples.RecordDelta(end, chunk, tc.chunkTime, DirectionUpload, transferSpeedWindow)
 			if got := e.computeSpeedLocked(end.Add(tc.afterChunk)); got != tc.want {
 				t.Fatalf("speed = %v B/s, want %v B/s", got, tc.want)
 			}
@@ -306,10 +305,8 @@ func TestTransferSpeedSeparatesProgressAndDirection(t *testing.T) {
 	if got := e.computeSpeedLocked(now); e.bytesDone != 8<<20 || got != 0 {
 		t.Fatalf("resume offset: progress = %d bytes, speed = %v B/s", e.bytesDone, got)
 	}
-	e.samples = []speedSample{
-		{at: now, bytes: 4 << 20, elapsed: 2 * time.Second, direction: DirectionUpload},
-		{at: now, bytes: 2 << 20, direction: DirectionDownload},
-	}
+	e.samples.RecordDelta(now, 4<<20, 2*time.Second, DirectionUpload, transferSpeedWindow)
+	e.samples.RecordDelta(now, 2<<20, 0, DirectionDownload, transferSpeedWindow)
 	if got := e.computeSpeedLocked(now); got != 3<<20 {
 		t.Fatalf("combined upload and download speed = %v B/s", got)
 	}

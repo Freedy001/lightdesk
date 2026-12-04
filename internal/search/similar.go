@@ -17,17 +17,17 @@ import (
 	"sync"
 
 	"lightdesk/internal/cull"
-	"lightdesk/internal/server"
+	"lightdesk/internal/library"
 )
 
 type SimilarRequest struct {
-	Source   server.PhotoSource
-	Target   server.Photo
-	Eligible []server.Photo
+	Source   library.PhotoSource
+	Target   library.Photo
+	Eligible []library.Photo
 	Limit    int // Defaults to 24 when nonpositive.
 }
 
-func (s *Service) SearchSimilar(ctx context.Context, model Backend, req SimilarRequest) ([]server.Photo, error) {
+func (s *Service) SearchSimilar(ctx context.Context, model Backend, req SimilarRequest) ([]library.Photo, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -42,7 +42,7 @@ func (s *Service) SearchSimilar(ctx context.Context, model Backend, req SimilarR
 		return nil, nil
 	}
 	if !req.Source.Available() || s.lib.PhotoSource() != req.Source {
-		return nil, server.ErrPhotoSourceUnavailable
+		return nil, library.ErrPhotoSourceUnavailable
 	}
 	if err := s.lib.ValidateSearchPhoto(req.Source, req.Target); err != nil {
 		return nil, err
@@ -50,7 +50,7 @@ func (s *Service) SearchSimilar(ctx context.Context, model Backend, req SimilarR
 
 	s.startSearch()
 	defer s.finishSearch()
-	var out []server.Photo
+	var out []library.Photo
 	if model != nil {
 		// The local path also covers stale indices and unavailable model runtimes.
 		if ranked, err := s.rankSimilarVectors(ctx, model, req, photos); err == nil {
@@ -71,14 +71,14 @@ func (s *Service) SearchSimilar(ctx context.Context, model Backend, req SimilarR
 		return nil, err
 	}
 	if !req.Source.Available() || s.lib.PhotoSource() != req.Source {
-		return nil, server.ErrPhotoSourceUnavailable
+		return nil, library.ErrPhotoSourceUnavailable
 	}
 	return out, nil
 }
 
-func (s *Service) similarResults(ctx context.Context, req SimilarRequest, ranked []candidate) []server.Photo {
+func (s *Service) similarResults(ctx context.Context, req SimilarRequest, ranked []candidate) []library.Photo {
 	slices.SortStableFunc(ranked, compareCandidates)
-	out := make([]server.Photo, 0, min(req.Limit, len(ranked)))
+	out := make([]library.Photo, 0, min(req.Limit, len(ranked)))
 	for _, hit := range ranked {
 		if ctx.Err() != nil {
 			break
@@ -93,10 +93,10 @@ func (s *Service) similarResults(ctx context.Context, req SimilarRequest, ranked
 	return out
 }
 
-func similarCandidates(req SimilarRequest) []server.Photo {
+func similarCandidates(req SimilarRequest) []library.Photo {
 	seenIDs := map[string]bool{req.Target.ID: true}
 	seenPaths := map[string]bool{req.Target.RelativePath(): true}
-	photos := make([]server.Photo, 0, len(req.Eligible))
+	photos := make([]library.Photo, 0, len(req.Eligible))
 	for _, photo := range req.Eligible {
 		path := photo.RelativePath()
 		if photo.IsVideo() || (photo.ID != "" && seenIDs[photo.ID]) || (path != "" && seenPaths[path]) {
@@ -108,7 +108,7 @@ func similarCandidates(req SimilarRequest) []server.Photo {
 	return photos
 }
 
-func (s *Service) rankSimilarVectors(ctx context.Context, model Backend, req SimilarRequest, photos []server.Photo) ([]candidate, error) {
+func (s *Service) rankSimilarVectors(ctx context.Context, model Backend, req SimilarRequest, photos []library.Photo) ([]candidate, error) {
 	cache := s.lib.CacheDir()
 	if cache == "" {
 		return nil, ErrIndexRequired
@@ -138,7 +138,7 @@ func (s *Service) rankSimilarVectors(ctx context.Context, model Backend, req Sim
 	}
 
 	version, dims := model.IndexVersion(), backendDims(model)
-	byPath := make(map[string]server.Photo, len(photos))
+	byPath := make(map[string]library.Photo, len(photos))
 	paths := make([]string, 0, len(photos))
 	for _, photo := range photos {
 		relative := photo.RelativePath()
@@ -236,7 +236,7 @@ type similarThumbnail struct {
 	colors [4 * 4 * 3]float64
 }
 
-func (s *Service) readSimilarThumbnail(ctx context.Context, scope server.PhotoSource, photo server.Photo) (similarThumbnail, error) {
+func (s *Service) readSimilarThumbnail(ctx context.Context, scope library.PhotoSource, photo library.Photo) (similarThumbnail, error) {
 	pixels, err := s.lib.SearchJPEG(ctx, scope, photo, 128)
 	if err != nil {
 		return similarThumbnail{}, err
@@ -285,7 +285,7 @@ func compareThumbnails(a, b similarThumbnail) float64 {
 	return 0.55*shape + 0.45*color
 }
 
-func (s *Service) rankSimilarThumbnails(ctx context.Context, req SimilarRequest, photos []server.Photo) ([]candidate, error) {
+func (s *Service) rankSimilarThumbnails(ctx context.Context, req SimilarRequest, photos []library.Photo) ([]candidate, error) {
 	target, err := s.readSimilarThumbnail(ctx, req.Source, req.Target)
 	if err != nil {
 		return nil, err

@@ -74,7 +74,7 @@ func burstStrip(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, c
 			ui.Box(c).Size(1, 14).Shrink(0).Background(p.HairlineStrong)
 		}
 
-		if a.Cull.LastPickSnap != nil {
+		if a.CanUndoBurstAutoPick() {
 			undoBtn := ui.ButtonBase(c.Key("burst-undo")).Height(24).Padding(0, 8).Radius(999).
 				AlignItems(ui.Center).Shrink(0).Cursor(ui.CursorPointer).Label("撤销预选").
 				OnClick(func() { a.UndoBurstAutoPick() })

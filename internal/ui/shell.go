@@ -10,9 +10,10 @@ import (
 	"lightdesk/internal/ui/icons"
 	"lightdesk/internal/ui/state"
 	"lightdesk/internal/ui/theme"
+	"lightdesk/internal/ui/views/dialogs"
 	"lightdesk/internal/ui/views/gallery"
 	"lightdesk/internal/ui/views/preview"
-	"lightdesk/internal/ui/views/results"
+	"lightdesk/internal/ui/views/settings"
 	"lightdesk/internal/ui/views/sidebar"
 	"lightdesk/internal/ui/views/statusbar"
 	"lightdesk/internal/ui/views/toolbar"
@@ -43,27 +44,21 @@ func rootView(a *state.Browser) func(*ui.Context) {
 			mainStage(a, c, t, p)
 		})
 
-		if !a.Preview.Open && !a.NewFolderOpen && !a.Search.DetailsOpen && !a.Sync.ConflictDialogOpen {
+		if !a.Preview.Open && !a.NewFolderOpen && !a.Settings.Open && !a.Sync.ConflictDialogOpen {
 			c.OnWindowShortcut(ui.Cmd, ui.KeyF, func() { a.Search.Field.SelectAll(c) })
 		}
-		if !a.Preview.Open && !a.NewFolderOpen && !a.Search.DetailsOpen && !a.Sync.ConflictDialogOpen && !c.FocusTakesText() {
+		if !a.Preview.Open && !a.NewFolderOpen && !a.Settings.Open && !a.Sync.ConflictDialogOpen && !c.FocusTakesText() {
 			for _, mods := range []ui.Modifiers{ui.Super, ui.Ctrl} {
 				c.OnWindowShortcut(mods, ui.KeyA, a.SelectAll)
 				c.OnWindowShortcut(mods, ui.KeyC, func() { a.CopySelectionToClipboard(c) })
 				c.OnWindowShortcut(mods, ui.KeyR, a.RefreshCurrentSource)
-				if !a.SystemPhotos.Active {
+				if a.SourceCaps().MutableFiles {
 					c.OnWindowShortcut(mods, ui.KeyV, func() { a.PasteFromClipboard(c) })
-					c.OnWindowShortcut(mods, ui.KeyZ, func() {
-						if a.CanUndo() {
-							a.Undo()
-						} else {
-							a.UndoBurstAutoPick()
-						}
-					})
+					c.OnWindowShortcut(mods, ui.KeyZ, a.Undo)
 				}
 				c.OnWindowShortcut(mods|ui.Shift, ui.KeyD, func() { a.ToggleTheme(p.Dark) })
 			}
-			if !a.SystemPhotos.Active {
+			if a.SourceCaps().MutableFiles {
 				c.OnWindowShortcut(ui.Super, ui.KeyBackspace, a.DeleteSelected)
 				c.OnWindowShortcut(0, ui.KeyDelete, a.DeleteSelected)
 			}
@@ -84,9 +79,9 @@ func rootView(a *state.Browser) func(*ui.Context) {
 			dragTransferBadge(a, c, t, p, d)
 		}
 		preview.Dialog(a, c, t, p)
-		results.NewFolderDialog(a, c, t, p)
-		results.SearchDialog(a, c, t, p)
-		results.SyncConflictDialog(a, c, t, p)
+		dialogs.NewFolderDialog(a, c, t, p)
+		settings.Dialog(a, c, t, p)
+		dialogs.SyncConflictDialog(a, c, t, p)
 	}
 }
 
@@ -207,10 +202,10 @@ func dragTransferBadge(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Pal
 func mainStage(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette) {
 	topInset := a.GalleryTopInset()
 	stage := ui.Box(c).Grow(1).MinWidth(0).FillHeight().Background(p.Canvas).Clip()
-	if dropped := stage.DroppedFiles(); len(dropped) > 0 && !a.Search.DetailsOpen && !a.Sync.ConflictDialogOpen && !a.SystemPhotos.Active {
+	if dropped := stage.DroppedFiles(); len(dropped) > 0 && !a.Settings.Open && !a.Sync.ConflictDialogOpen && a.SourceCaps().MutableFiles {
 		a.ImportFilesToActiveFolder(dropped)
 	}
-	dragOver := stage.FileDragOver() && !a.Search.DetailsOpen && !a.Sync.ConflictDialogOpen && !a.SystemPhotos.Active
+	dragOver := stage.FileDragOver() && !a.Settings.Open && !a.Sync.ConflictDialogOpen && a.SourceCaps().MutableFiles
 	stage.Children(func() {
 		// Layer 1: Full-bleed gallery or empty state (scrolls right under the Liquid Glass bar)
 		if a.GalleryCount() > 0 {

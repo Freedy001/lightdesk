@@ -7,17 +7,17 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"lightdesk/internal/platform"
 	"lightdesk/internal/search"
-	"lightdesk/internal/server"
-	"lightdesk/internal/server/platform"
+	"lightdesk/internal/library"
 	"lightdesk/internal/ui/state"
 	"lightdesk/internal/ui/theme"
 )
 
 func TestSystemPhotosContentSearchToolbar(t *testing.T) {
-	browser := state.New(t.Context(), server.New(t.TempDir()))
+	browser := state.New(t.Context(), library.New(t.TempDir()))
 	browser.SystemPhotos.Active = true
-	browser.SetLibrary(server.Result{Photos: []server.Photo{{ID: "sample", AssetID: "sample/L0/001"}}})
+	browser.SetLibrary(library.Result{Photos: []library.Photo{{ID: "sample", AssetID: "sample/L0/001"}}})
 	view := ui.NewTester(rootView(browser), 860, 580)
 	field, ok := view.Find("描述照片")
 	if !ok || field.W <= 0 || field.X < state.SidebarWidth || field.X+field.W > 860 {
@@ -29,10 +29,10 @@ func TestSystemPhotosContentSearchToolbar(t *testing.T) {
 		t.Fatalf("search shortcut did not focus system Photos input: %q", browser.Search.Draft)
 	}
 	view.Key(0, ui.KeyEnter)
-	if !browser.Search.DetailsOpen {
+	if !browser.Settings.Open {
 		t.Fatal("submitting a search without a model should open model settings")
 	}
-	browser.Search.DetailsOpen = false
+	browser.Settings.Open = false
 	browser.Search.Submitted, browser.Search.Phase = "雪山日出", state.SearchEmpty
 	browser.Filtered = nil
 	view.Frame()
@@ -42,8 +42,8 @@ func TestSystemPhotosContentSearchToolbar(t *testing.T) {
 }
 
 func TestSingleRowToolbarSettingsBarAndModal(t *testing.T) {
-	browser := state.New(t.Context(), server.New(t.TempDir()))
-	browser.SetLibrary(server.Result{Root: t.TempDir()})
+	browser := state.New(t.Context(), library.New(t.TempDir()))
+	browser.SetLibrary(library.Result{Root: t.TempDir()})
 	view := ui.NewTester(rootView(browser), 1200, 720)
 
 	// Legacy tier onboarding & bulky top model chip must no longer exist.
@@ -80,7 +80,7 @@ func TestSingleRowToolbarSettingsBarAndModal(t *testing.T) {
 	if err := view.Click("设置"); err != nil {
 		t.Fatal(err)
 	}
-	if !browser.Search.DetailsOpen {
+	if !browser.Settings.Open {
 		t.Fatal("settings modal did not open")
 	}
 
@@ -193,7 +193,7 @@ func TestSingleRowToolbarSettingsBarAndModal(t *testing.T) {
 	if err := view.Click("环境"); err != nil {
 		t.Fatal(err)
 	}
-	if browser.Search.DialogTab != state.SearchTabEnv || !view.HasText("ExifTool 元数据引擎") || !view.HasText("本地推理运行时") {
+	if browser.Settings.Tab != state.SettingsTabEnv || !view.HasText("ExifTool 元数据引擎") || !view.HasText("本地推理运行时") {
 		t.Fatal("environment tab did not render expected runtime diagnostics")
 	}
 
@@ -201,7 +201,7 @@ func TestSingleRowToolbarSettingsBarAndModal(t *testing.T) {
 	if err := view.Click("外部服务"); err != nil {
 		t.Fatal(err)
 	}
-	if browser.Search.DialogTab != state.SearchTabRemote {
+	if browser.Settings.Tab != state.SettingsTabRemote {
 		t.Fatal("failed to switch to external service tab")
 	}
 	for _, label := range []string{"快捷填充预设", "Ollama（本机）", "LM Studio（本机）", "局域网 GPU 服务器", "云端 OpenAI 兼容 API"} {
@@ -235,18 +235,18 @@ func TestSingleRowToolbarSettingsBarAndModal(t *testing.T) {
 	if remote := browser.Search.Config.Remote; remote.BaseURL != baseURL || remote.EmbedModel != embedModel {
 		t.Fatalf("manual remote settings were not applied: URL=%q model=%q", remote.BaseURL, remote.EmbedModel)
 	}
-	if !browser.Search.DetailsOpen {
+	if !browser.Settings.Open {
 		t.Fatal("settings modal should stay open after instant apply until dismissed")
 	}
 	view.Key(0, ui.KeyEscape)
-	if browser.Search.DetailsOpen {
+	if browser.Settings.Open {
 		t.Fatal("Esc did not dismiss settings modal")
 	}
 }
 
 func TestConcentricDualRingVisibilityAndPopover(t *testing.T) {
-	browser := state.New(t.Context(), server.New(t.TempDir()))
-	browser.SetLibrary(server.Result{Root: t.TempDir()})
+	browser := state.New(t.Context(), library.New(t.TempDir()))
+	browser.SetLibrary(library.Result{Root: t.TempDir()})
 	view := ui.NewTester(rootView(browser), 1100, 700)
 
 	// Idle: dual-ring button must be hidden.
@@ -256,7 +256,7 @@ func TestConcentricDualRingVisibilityAndPopover(t *testing.T) {
 
 	// Active scan + active model indexing + active model download: concentric ring button appears.
 	browser.Task = "扫描照片"
-	browser.Progress = server.Progress{Phase: "扫描照片", Done: 40, Total: 100}
+	browser.Progress = library.Progress{Phase: "扫描照片", Done: 40, Total: 100}
 	browser.Search.Indexing = true
 	browser.Search.Index = search.IndexStatus{Enabled: true, Ready: 30, Total: 100}
 	browser.Search.Downloads[search.SlotEmbed] = state.DownloadState{
@@ -284,12 +284,12 @@ func TestConcentricDualRingVisibilityAndPopover(t *testing.T) {
 
 	// Opening Settings modal while downloading displays the circular ring progress percentage inside the embed plate.
 	browser.Search.IndexPopoverOpen = false
-	browser.OpenSearchSettings()
+	browser.OpenSettings()
 	view.Frame()
 	if !view.HasText("42%") || !view.HasText("下载中 42%") {
 		t.Fatalf("settings modal plate missing circular download ring progress: %q", view.Texts())
 	}
-	browser.Search.DetailsOpen = false
+	browser.Settings.Open = false
 
 	// The indexing job emits a completion event when its last batch is committed.
 	browser.Task = ""
@@ -315,14 +315,14 @@ func TestConcentricDualRingVisibilityAndPopover(t *testing.T) {
 		t.Fatal("completion indicator and popover should disappear after three seconds")
 	}
 
-	cached := state.New(t.Context(), server.New(t.TempDir()))
+	cached := state.New(t.Context(), library.New(t.TempDir()))
 	cached.Search.Index = browser.Search.Index
 	reopened := ui.NewTester(rootView(cached), 1100, 700)
 	if _, ok := reopened.Find("查看索引详情"); ok {
 		t.Fatal("reading an already completed index should not show a completion indicator")
 	}
 
-	browser.OpenSearchSettings()
+	browser.OpenSettings()
 	spec := search.LocalModelSpec{Filename: "embed.gguf", Projector: "mmproj-embed.gguf"}
 	browser.Search.Config.Mode = search.ModeLocal
 	browser.Search.Config.Embed = spec
@@ -349,8 +349,8 @@ func TestConcentricDualRingVisibilityAndPopover(t *testing.T) {
 }
 
 func TestMemoryPressureRingPopoverAndToolbarChip(t *testing.T) {
-	browser := state.New(t.Context(), server.New(t.TempDir()))
-	browser.SetLibrary(server.Result{Root: t.TempDir()})
+	browser := state.New(t.Context(), library.New(t.TempDir()))
+	browser.SetLibrary(library.Result{Root: t.TempDir()})
 	view := ui.NewTester(rootView(browser), 1200, 720)
 
 	// Active indexing shows both bottom-left ring and top toolbar inline index chip.
@@ -456,10 +456,10 @@ func TestMemoryPressureRingPopoverAndToolbarChip(t *testing.T) {
 }
 
 func TestSettingsModalDismissFlushesPendingRemoteEdits(t *testing.T) {
-	browser := state.New(t.Context(), server.New(t.TempDir()))
-	browser.SetLibrary(server.Result{Root: t.TempDir()})
+	browser := state.New(t.Context(), library.New(t.TempDir()))
+	browser.SetLibrary(library.Result{Root: t.TempDir()})
 	view := ui.NewTester(rootView(browser), 960, 720)
-	browser.OpenSearchSettings()
+	browser.OpenSettings()
 	view.Frame()
 
 	if _, ok := view.Find("关闭弹窗"); ok {
@@ -482,7 +482,7 @@ func TestSettingsModalDismissFlushesPendingRemoteEdits(t *testing.T) {
 	view.Type("dismiss-applied-model")
 	// Dismissing via Esc should close the modal and flush the pending remote edit immediately.
 	view.Key(0, ui.KeyEscape)
-	if browser.Search.DetailsOpen {
+	if browser.Settings.Open {
 		t.Fatal("Esc did not dismiss settings modal")
 	}
 	if !browser.Search.HasModel() || browser.Search.Config.Mode != search.ModeRemote || browser.Search.Config.Remote.EmbedModel != "dismiss-applied-model" {
@@ -492,12 +492,12 @@ func TestSettingsModalDismissFlushesPendingRemoteEdits(t *testing.T) {
 }
 
 func TestSettingsTabSwitchAnimation(t *testing.T) {
-	browser := state.New(t.Context(), server.New(t.TempDir()))
+	browser := state.New(t.Context(), library.New(t.TempDir()))
 	browser.Theme = theme.Dark
-	browser.SetLibrary(server.Result{Root: t.TempDir()})
+	browser.SetLibrary(library.Result{Root: t.TempDir()})
 	view := ui.NewTester(rootView(browser), 1100, 720)
 
-	browser.OpenSearchSettings()
+	browser.OpenSettings()
 	view.Frame()
 	view.Advance(500 * time.Millisecond)
 
@@ -598,8 +598,8 @@ func TestSettingsTabSwitchAnimation(t *testing.T) {
 
 	// Vertical keyboard arrow navigation works via TabsBase.
 	view.Key(0, ui.KeyUp)
-	if browser.Search.DialogTab != state.SearchTabLocal {
-		t.Fatalf("up arrow did not move back to 本地模型 tab: got %d", browser.Search.DialogTab)
+	if browser.Settings.Tab != state.SettingsTabLocal {
+		t.Fatalf("up arrow did not move back to 本地模型 tab: got %d", browser.Settings.Tab)
 	}
 	view.Advance(380 * time.Millisecond)
 

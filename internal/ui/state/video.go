@@ -7,8 +7,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
-	"lightdesk/internal/server"
-	"lightdesk/internal/server/platform"
+	"lightdesk/internal/platform"
+	"lightdesk/internal/library"
 )
 
 const (
@@ -16,7 +16,7 @@ const (
 	videoProgressPoll = 200 * time.Millisecond
 )
 
-func (a *Browser) openVideoPreview(ctx context.Context, photo server.Photo) {
+func (a *Browser) openVideoPreview(ctx context.Context, photo library.Photo) {
 	if a.Window == nil || a.Update == nil {
 		return
 	}

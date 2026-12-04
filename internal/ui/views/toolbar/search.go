@@ -4,7 +4,7 @@ import (
 	"fmt"
 
 	"github.com/egoist/mygo/ui"
-	"lightdesk/internal/server/platform"
+	"lightdesk/internal/platform"
 	"lightdesk/internal/ui/state"
 	"lightdesk/internal/ui/theme"
 )
@@ -158,7 +158,7 @@ func inlineIndexChip(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palet
 			accessLabel = "开始建库"
 			tip = fmt.Sprintf("%d 张照片尚未建立内容索引", s.Index.Total)
 		}
-		if !a.SystemPhotos.Active {
+		if a.SourceCaps().AutoIndexOnLoad {
 			onClick = a.StartSearchIndex
 		}
 	}

@@ -10,23 +10,32 @@ import (
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 	"lightdesk/internal/search"
-	"lightdesk/internal/server"
+	"lightdesk/internal/library"
 )
 
-// startFileOp tracks filesystem work until its result has been applied to the browser.
-func (a *Browser) startFileOp(run func(update func(func()))) {
+// runLocalFileOp tracks filesystem work until its result has been applied to the browser.
+func (a *Browser) runLocalFileOp(run func(update func(func()))) {
+	if !a.canApplyLocalFileOp() {
+		return
+	}
 	a.fileOpsPending++
 	a.Jobs.Go(func() {
 		run(func(apply func()) {
 			a.Update(func() {
 				a.fileOpsPending--
-				apply()
+				if a.canApplyLocalFileOp() {
+					apply()
+				}
 				if a.fileOpsPending == 0 {
 					a.trySilentLocalRefresh()
 				}
 			})
 		})
 	})
+}
+
+func (a *Browser) canApplyLocalFileOp() bool {
+	return a.SourceCaps().MutableFiles && a.Ctx.Err() == nil
 }
 
 func (a *Browser) selectedIndicesOrdered() []int {
@@ -46,7 +55,7 @@ func (a *Browser) selectedIndicesOrdered() []int {
 // SelectedPhotoPaths returns absolute paths for the selected photos (or the
 // active preview photo when nothing is selected in the grid).
 func (a *Browser) SelectedPhotoPaths() []string {
-	if a.SystemPhotos.Active {
+	if !a.SourceCaps().HasFilePaths {
 		return nil
 	}
 	chosen := a.selectedIndicesOrdered()
@@ -62,7 +71,7 @@ func (a *Browser) SelectedPhotoPaths() []string {
 
 // CopySelectionToClipboard prepares files for pasting into Finder or another app.
 func (a *Browser) CopySelectionToClipboard(c *ui.Context) bool {
-	if a.SystemPhotos.Active {
+	if !a.SourceCaps().HasFilePaths {
 		return a.copySystemPhotosToClipboard(c.Services())
 	}
 	paths := a.SelectedPhotoPaths()
@@ -87,13 +96,13 @@ func (a *Browser) CopySelectionToClipboard(c *ui.Context) bool {
 // Only a specific folder selected in the Folders tab accepts pasted/dropped photos;
 // Shooting Dates and unfiltered views do not.
 func (a *Browser) CanImportToFolder() bool {
-	return a.ActiveFolder() != "" && a.Root != "" && a.Lib != nil && a.Task == "" && !a.Picking
+	return a.SourceCaps().MutableFiles && a.ActiveFolder() != "" && a.Root != "" && a.Lib != nil && a.Task == "" && !a.Picking
 }
 
 // PasteFromClipboard pastes image files or raw PNG image data from the system
 // clipboard into the currently selected folder.
 func (a *Browser) PasteFromClipboard(c *ui.Context) {
-	if a.SystemPhotos.Active {
+	if !a.SourceCaps().MutableFiles {
 		return
 	}
 	if a.ActiveFolder() == "" {
@@ -129,17 +138,7 @@ func (a *Browser) ImportFilesToActiveFolder(paths []string) {
 	if !a.CanImportToFolder() || a.Update == nil {
 		return
 	}
-	folderName := filepath.Base(target)
-	copiedPaths := slices.Clone(paths)
-	a.startFileOp(func(update func(func())) {
-		res, err := a.Lib.ImportFiles(a.Ctx, target, copiedPaths)
-		update(func() {
-			if a.Ctx.Err() != nil || a.SystemPhotos.Active {
-				return
-			}
-			a.applyImportResult(folderName, res, err)
-		})
-	})
+	a.importFilesToFolder(target, paths)
 }
 
 // ImportImageBytesToActiveFolder saves raw clipboard image bytes into the
@@ -156,21 +155,10 @@ func (a *Browser) ImportImageBytesToActiveFolder(data []byte, ext string) {
 	if !a.CanImportToFolder() || a.Update == nil {
 		return
 	}
-	folderName := filepath.Base(target)
-	baseName := "粘贴图片_" + time.Now().Format("20060102_150405")
-	payload := slices.Clone(data)
-	a.startFileOp(func(update func(func())) {
-		res, err := a.Lib.ImportImageBytes(a.Ctx, target, payload, baseName, ext)
-		update(func() {
-			if a.Ctx.Err() != nil || a.SystemPhotos.Active {
-				return
-			}
-			a.applyImportResult(folderName, res, err)
-		})
-	})
+	a.importImageBytesToFolder(target, data, ext)
 }
 
-func (a *Browser) applyImportResult(folderName string, res server.ImportResult, err error) {
+func (a *Browser) applyImportResult(folderName string, res library.ImportResult, err error) {
 	if err != nil {
 		a.Status = "导入失败：" + err.Error()
 		return
@@ -205,50 +193,10 @@ func (a *Browser) applyImportResult(folderName string, res server.ImportResult, 
 	}
 }
 
-// UndoKind identifies a reversible file operation on Browser.UndoStack.
-type UndoKind uint8
-
-const (
-	UndoDeletePhotos UndoKind = iota + 1
-	UndoDeleteFolder
-	UndoMovePhotos
-)
-
-// UndoMovedItem records a moved photo's new ID and original folder for Undo.
-type UndoMovedItem struct {
-	PhotoID string
-	FromDir string
-}
-
-// UndoEntry stores enough metadata to reverse a delete or move operation on Cmd+Z.
-type UndoEntry struct {
-	Kind        UndoKind
-	Trashed     []server.TrashedPhoto
-	Folder      string
-	TrashedPath string
-	Subfolders  []string
-	Photos      []server.Photo
-	Moved       []UndoMovedItem
-}
-
-const maxUndoDepth = 20
-
-func (a *Browser) pushUndo(entry UndoEntry) {
-	a.UndoStack = append(a.UndoStack, entry)
-	if len(a.UndoStack) > maxUndoDepth {
-		a.UndoStack = a.UndoStack[len(a.UndoStack)-maxUndoDepth:]
-	}
-}
-
-// CanUndo reports whether there is a reversible operation on the undo stack.
-func (a *Browser) CanUndo() bool {
-	return len(a.UndoStack) > 0 && a.Lib != nil && a.Task == "" && !a.Picking
-}
-
 // DeleteSelected immediately moves the selected photos to Trash and pushes an
 // undo entry so Cmd+Z can restore them.
 func (a *Browser) DeleteSelected() {
-	if a.SystemPhotos.Active || a.Task != "" || a.Picking || a.Lib == nil || a.Update == nil {
+	if !a.SourceCaps().MutableFiles || a.Task != "" || a.Picking || a.Lib == nil || a.Update == nil {
 		return
 	}
 	chosen := a.selectedIndicesOrdered()
@@ -259,12 +207,9 @@ func (a *Browser) DeleteSelected() {
 	for _, i := range chosen {
 		ids = append(ids, a.Photos[i].ID)
 	}
-	a.startFileOp(func(update func(func())) {
+	a.runLocalFileOp(func(update func(func())) {
 		res, err := a.Lib.Delete(a.Ctx, ids)
 		update(func() {
-			if a.Ctx.Err() != nil || a.SystemPhotos.Active {
-				return
-			}
 			if err != nil {
 				a.Status = "删除失败：" + err.Error()
 				return
@@ -273,7 +218,7 @@ func (a *Browser) DeleteSelected() {
 				a.RemovePhotosByID(res.Deleted)
 			}
 			if len(res.Trashed) > 0 {
-				a.pushUndo(UndoEntry{Kind: UndoDeletePhotos, Trashed: res.Trashed})
+				a.UndoHistory.Push(&deletePhotosUndoCmd{trashed: res.Trashed})
 			}
 			switch {
 			case len(res.Deleted) > 0 && len(res.Errors) > 0:
@@ -304,7 +249,7 @@ func (a *Browser) RemovePhotosByID(ids []string) {
 	}
 	a.ResetPreviewCache()
 
-	kept := make([]server.Photo, 0, len(a.Photos))
+	kept := make([]library.Photo, 0, len(a.Photos))
 	keptSelected := make(map[int]uint64)
 	a.dateCounts = make(map[string]int)
 	if a.Folders != nil {
@@ -346,7 +291,7 @@ func (a *Browser) RemovePhotosByID(ids []string) {
 
 // RequestNewFolder opens the Liquid Glass dialog to create a subfolder inside parent.
 func (a *Browser) RequestNewFolder(parent string) {
-	if a.Root == "" || a.Lib == nil || a.Task != "" || a.Picking {
+	if !a.SourceCaps().MutableFiles || a.Root == "" || a.Lib == nil || a.Task != "" || a.Picking {
 		return
 	}
 	if parent == "" {
@@ -369,7 +314,7 @@ func (a *Browser) CancelNewFolder() {
 // ConfirmNewFolder creates the requested folder on disk, registers it in the
 // sidebar tree, and selects it.
 func (a *Browser) ConfirmNewFolder() {
-	if a.Lib == nil || !a.NewFolderOpen || a.Task != "" || a.Picking {
+	if !a.SourceCaps().MutableFiles || a.Lib == nil || !a.NewFolderOpen || a.Task != "" || a.Picking {
 		return
 	}
 	parent := a.NewFolderParent
@@ -403,12 +348,9 @@ func (a *Browser) DeleteFolder(folderDir string) {
 	if a.Folders != nil {
 		subfolders = a.Folders.SubtreeFolders(folderDir)
 	}
-	a.startFileOp(func(update func(func())) {
+	a.runLocalFileOp(func(update func(func())) {
 		res, err := a.Lib.DeleteFolder(a.Ctx, folderDir)
 		update(func() {
-			if a.Ctx.Err() != nil || a.SystemPhotos.Active {
-				return
-			}
 			if err != nil {
 				a.Status = "删除文件夹失败：" + err.Error()
 				return
@@ -432,12 +374,11 @@ func (a *Browser) DeleteFolder(folderDir string) {
 				a.ApplyFilters()
 			}
 			if res.TrashedPath != "" {
-				a.pushUndo(UndoEntry{
-					Kind:        UndoDeleteFolder,
-					Folder:      res.Folder,
-					TrashedPath: res.TrashedPath,
-					Subfolders:  subfolders,
-					Photos:      res.Photos,
+				a.UndoHistory.Push(&deleteFolderUndoCmd{
+					folder:      res.Folder,
+					trashedPath: res.TrashedPath,
+					subfolders:  subfolders,
+					photos:      res.Photos,
 				})
 				a.Status = "已将文件夹 " + name + " 移到废纸篓（⌘Z 可撤销）"
 			} else {
@@ -447,115 +388,6 @@ func (a *Browser) DeleteFolder(folderDir string) {
 	})
 }
 
-// Undo reverses the most recent delete or move operation on Browser.UndoStack.
-func (a *Browser) Undo() {
-	if !a.CanUndo() || a.Update == nil {
-		return
-	}
-	entry := a.UndoStack[len(a.UndoStack)-1]
-	a.UndoStack = a.UndoStack[:len(a.UndoStack)-1]
-
-	switch entry.Kind {
-	case UndoDeletePhotos:
-		a.startFileOp(func(update func(func())) {
-			res, err := a.Lib.RestorePhotos(a.Ctx, entry.Trashed)
-			update(func() {
-				if a.Ctx.Err() != nil || a.SystemPhotos.Active {
-					return
-				}
-				if err != nil {
-					a.Status = "撤销删除失败：" + err.Error()
-					return
-				}
-				if len(res.Restored) > 0 {
-					a.AppendScanPhotos(res.Restored)
-					a.refreshSearchIndex(search.IndexOptions{})
-					if !a.ContentResultsActive() {
-						restoredIDs := make(map[string]bool, len(res.Restored))
-						for _, p := range res.Restored {
-							restoredIDs[p.ID] = true
-						}
-						a.ClearSelection()
-						for i, p := range a.Photos {
-							if restoredIDs[p.ID] {
-								a.SetSelected(i, true)
-							}
-						}
-					}
-					a.Status = fmt.Sprintf("已撤销删除，恢复 %d 张照片", len(res.Restored))
-				} else if len(res.Errors) > 0 {
-					a.Status = "撤销删除失败：" + res.Errors[0]
-				}
-			})
-		})
-
-	case UndoDeleteFolder:
-		name := filepath.Base(entry.Folder)
-		a.startFileOp(func(update func(func())) {
-			restored, err := a.Lib.RestoreFolder(a.Ctx, entry.Folder, entry.TrashedPath, entry.Photos)
-			update(func() {
-				if a.Ctx.Err() != nil || a.SystemPhotos.Active {
-					return
-				}
-				if err != nil {
-					a.Status = "撤销删除文件夹失败：" + err.Error()
-					return
-				}
-				if a.Folders != nil {
-					dirs := entry.Subfolders
-					if len(dirs) == 0 {
-						dirs = []string{entry.Folder}
-					}
-					for _, dir := range dirs {
-						a.Folders.AddFolder(filepath.Dir(dir), dir)
-					}
-					a.Folders.Selected = entry.Folder
-					a.Folders.PendingSelect = entry.Folder
-				}
-				a.SidebarTab = FoldersTab
-				if len(restored) > 0 {
-					a.AppendScanPhotos(restored)
-					a.refreshSearchIndex(search.IndexOptions{})
-				}
-				a.ApplyFilters()
-				a.Status = "已撤销删除，恢复文件夹 " + name
-			})
-		})
-
-	case UndoMovePhotos:
-		byDir := make(map[string][]string)
-		var dirs []string
-		for _, m := range entry.Moved {
-			if _, ok := byDir[m.FromDir]; !ok {
-				dirs = append(dirs, m.FromDir)
-			}
-			byDir[m.FromDir] = append(byDir[m.FromDir], m.PhotoID)
-		}
-		a.startFileOp(func(update func(func())) {
-			var allMoved []server.MovedPhoto
-			var firstErr error
-			for _, dir := range dirs {
-				res, err := a.Lib.MoveFiles(a.Ctx, byDir[dir], dir)
-				if err != nil && firstErr == nil {
-					firstErr = err
-				}
-				allMoved = append(allMoved, res.Moved...)
-			}
-			update(func() {
-				if a.Ctx.Err() != nil || a.SystemPhotos.Active {
-					return
-				}
-				if len(allMoved) > 0 {
-					a.applyMovedPhotos(allMoved)
-					a.Status = fmt.Sprintf("已撤销移动，还原 %d 张照片", len(allMoved))
-				} else if firstErr != nil {
-					a.Status = "撤销移动失败：" + firstErr.Error()
-				}
-			})
-		})
-	}
-}
-
 func isSubpath(base, target string) bool {
 	rel, err := filepath.Rel(base, target)
 	return err == nil && rel != "." && rel != ".." && !filepath.IsAbs(rel) && len(rel) > 0 && rel[0] != '.'
@@ -563,7 +395,7 @@ func isSubpath(base, target string) bool {
 
 // PasteToFolder pastes clipboard files or PNG image bytes directly into targetDir.
 func (a *Browser) PasteToFolder(c *ui.Context, targetDir string) {
-	if targetDir == "" || a.Root == "" || a.Lib == nil || a.Task != "" || a.Picking || a.Update == nil {
+	if !a.SourceCaps().MutableFiles || targetDir == "" || a.Root == "" || a.Lib == nil || a.Task != "" || a.Picking || a.Update == nil {
 		return
 	}
 	data := c.Services().ReadClipboardData(transfer.FileList, transfer.URIList, transfer.PNG)
@@ -581,12 +413,9 @@ func (a *Browser) PasteToFolder(c *ui.Context, targetDir string) {
 func (a *Browser) importFilesToFolder(target string, paths []string) {
 	folderName := filepath.Base(target)
 	copiedPaths := slices.Clone(paths)
-	a.startFileOp(func(update func(func())) {
+	a.runLocalFileOp(func(update func(func())) {
 		res, err := a.Lib.ImportFiles(a.Ctx, target, copiedPaths)
 		update(func() {
-			if a.Ctx.Err() != nil || a.SystemPhotos.Active {
-				return
-			}
 			a.applyImportResult(folderName, res, err)
 		})
 	})
@@ -596,12 +425,9 @@ func (a *Browser) importImageBytesToFolder(target string, data []byte, ext strin
 	folderName := filepath.Base(target)
 	baseName := "粘贴图片_" + time.Now().Format("20060102_150405")
 	payload := slices.Clone(data)
-	a.startFileOp(func(update func(func())) {
+	a.runLocalFileOp(func(update func(func())) {
 		res, err := a.Lib.ImportImageBytes(a.Ctx, target, payload, baseName, ext)
 		update(func() {
-			if a.Ctx.Err() != nil || a.SystemPhotos.Active {
-				return
-			}
 			a.applyImportResult(folderName, res, err)
 		})
 	})
@@ -609,7 +435,7 @@ func (a *Browser) importImageBytesToFolder(target string, data []byte, ext strin
 
 // MoveSelectedToFolder moves all selected photos into targetDir inside the library.
 func (a *Browser) MoveSelectedToFolder(targetDir string) {
-	if a.SystemPhotos.Active || targetDir == "" || a.Lib == nil || a.Update == nil || a.Task != "" || a.Picking {
+	if !a.SourceCaps().MutableFiles || targetDir == "" || a.Lib == nil || a.Update == nil || a.Task != "" || a.Picking {
 		return
 	}
 	chosen := a.selectedIndicesOrdered()
@@ -623,26 +449,23 @@ func (a *Browser) MoveSelectedToFolder(targetDir string) {
 		origDirs[a.Photos[i].ID] = filepath.Dir(a.Photos[i].Path)
 	}
 	folderName := filepath.Base(targetDir)
-	a.startFileOp(func(update func(func())) {
+	a.runLocalFileOp(func(update func(func())) {
 		res, err := a.Lib.MoveFiles(a.Ctx, ids, targetDir)
 		update(func() {
-			if a.Ctx.Err() != nil || a.SystemPhotos.Active {
-				return
-			}
 			if err != nil {
 				a.Status = "移动失败：" + err.Error()
 				return
 			}
 			if len(res.Moved) > 0 {
 				a.applyMovedPhotos(res.Moved)
-				undoMoved := make([]UndoMovedItem, 0, len(res.Moved))
+				undoMoved := make([]undoMovedItem, 0, len(res.Moved))
 				for _, m := range res.Moved {
 					if from := origDirs[m.OldID]; from != "" {
-						undoMoved = append(undoMoved, UndoMovedItem{PhotoID: m.Photo.ID, FromDir: from})
+						undoMoved = append(undoMoved, undoMovedItem{PhotoID: m.Photo.ID, FromDir: from})
 					}
 				}
 				if len(undoMoved) > 0 {
-					a.pushUndo(UndoEntry{Kind: UndoMovePhotos, Moved: undoMoved})
+					a.UndoHistory.Push(&movePhotosUndoCmd{moved: undoMoved})
 				}
 			}
 			switch {
@@ -661,7 +484,7 @@ func (a *Browser) MoveSelectedToFolder(targetDir string) {
 
 // CopySelectedToFolder copies all selected photos into targetDir inside the library.
 func (a *Browser) CopySelectedToFolder(targetDir string) {
-	if a.SystemPhotos.Active || targetDir == "" || a.Lib == nil || a.Update == nil || a.Task != "" || a.Picking {
+	if !a.SourceCaps().MutableFiles || targetDir == "" || a.Lib == nil || a.Update == nil || a.Task != "" || a.Picking {
 		return
 	}
 	chosen := a.selectedIndicesOrdered()
@@ -673,12 +496,9 @@ func (a *Browser) CopySelectedToFolder(targetDir string) {
 		ids = append(ids, a.Photos[i].ID)
 	}
 	folderName := filepath.Base(targetDir)
-	a.startFileOp(func(update func(func())) {
+	a.runLocalFileOp(func(update func(func())) {
 		res, err := a.Lib.CopyToFolder(a.Ctx, ids, targetDir)
 		update(func() {
-			if a.Ctx.Err() != nil || a.SystemPhotos.Active {
-				return
-			}
 			if err != nil {
 				a.Status = "复制失败：" + err.Error()
 				return
@@ -699,17 +519,18 @@ func (a *Browser) CopySelectedToFolder(targetDir string) {
 	})
 }
 
-func (a *Browser) applyMovedPhotos(moved []server.MovedPhoto) {
+func (a *Browser) applyMovedPhotos(moved []library.MovedPhoto) {
 	if len(moved) == 0 {
 		return
 	}
-	byOld := make(map[string]server.Photo, len(moved))
+	byOld := make(map[string]library.Photo, len(moved))
 	for _, m := range moved {
 		byOld[m.OldID] = m.Photo
 		if bmp := a.Thumbnails.Bitmap(m.OldID); bmp != nil {
 			a.Thumbnails.Put(m.Photo.ID, bmp)
 		}
 	}
+	a.UndoHistory.rebaseBurstSelections(byOld)
 	if a.Preview.Open && a.Preview.Photo >= 0 && a.Preview.Photo < len(a.Photos) {
 		if _, ok := byOld[a.Photos[a.Preview.Photo].ID]; ok {
 			a.ClosePreview()

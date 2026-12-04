@@ -13,19 +13,14 @@ import (
 	"sync/atomic"
 	"time"
 
-	"lightdesk/internal/server"
+	"lightdesk/internal/fswatch"
+	"lightdesk/internal/library"
 )
 
 const (
 	defaultLocalWatchPoll     = 2 * time.Second
 	defaultLocalWatchDebounce = 600 * time.Millisecond
 )
-
-type localWatchEntry struct {
-	size  int64
-	mtime int64
-	isDir bool
-}
 
 type localWatchState struct {
 	enabled       bool
@@ -44,7 +39,7 @@ type localWatchState struct {
 // StartLocalWatch enables background monitoring of the active local photo directory.
 func (a *Browser) StartLocalWatch() {
 	a.localWatch.enabled = true
-	if !a.SystemPhotos.Active && a.Root != "" {
+	if a.SourceCaps().Watchable && a.Root != "" {
 		a.watchLocalRoot(a.Root)
 	}
 }
@@ -62,22 +57,6 @@ func (a *Browser) ConfigureLocalWatch(pollInterval, debounce time.Duration) {
 	a.localWatch.debounce = debounce
 }
 
-// RefreshCurrentSource reloads the active source (System Photos or current local directory).
-func (a *Browser) RefreshCurrentSource() {
-	if a.Task != "" || a.Picking {
-		return
-	}
-	if a.SystemPhotos.Active {
-		if !a.SystemPhotos.Loading {
-			a.RetrySystemPhotos()
-		}
-		return
-	}
-	if a.Root != "" {
-		a.Scan(a.Root)
-	}
-}
-
 func sameLocalRoot(a, b string) bool {
 	ca, cb := filepath.Clean(a), filepath.Clean(b)
 	if ca == cb {
@@ -90,7 +69,7 @@ func sameLocalRoot(a, b string) bool {
 
 // NotifyLocalRootChanged marks localRoot dirty and schedules a silent refresh when idle.
 func (a *Browser) NotifyLocalRootChanged(localRoot string) {
-	if a.SystemPhotos.Active || a.Root == "" || localRoot == "" {
+	if !a.SourceCaps().Watchable || a.Root == "" || localRoot == "" {
 		return
 	}
 	if !sameLocalRoot(a.Root, localRoot) {
@@ -133,8 +112,12 @@ func (a *Browser) cancelInFlightLocalRefresh() {
 }
 
 func (a *Browser) watchLocalRoot(root string) {
+	a.startLocalRootWatch(root, nil)
+}
+
+func (a *Browser) startLocalRootWatch(root string, watcher *fswatch.Watcher) {
 	clean := filepath.Clean(strings.TrimSpace(root))
-	if clean == "" || clean == "." || a.SystemPhotos.Active {
+	if clean == "" || clean == "." || !a.SourceCaps().Watchable {
 		a.stopLocalWatch()
 		return
 	}
@@ -152,194 +135,76 @@ func (a *Browser) watchLocalRoot(root string) {
 	w.root = clean
 	w.cancel = cancel
 
-	poll := w.pollInterval
+	if watcher == nil {
+		watcher = a.newLocalWatcher()
+		watcher.SetRoots(map[string]string{clean: clean})
+	}
+	w.wg.Go(func() {
+		defer cancel()
+		watcher.Run(ctx)
+	})
+}
+
+func (a *Browser) newLocalWatcher() *fswatch.Watcher {
+	poll, debounce := a.localWatch.pollInterval, a.localWatch.debounce
 	if poll <= 0 {
 		poll = defaultLocalWatchPoll
 	}
-	debounce := w.debounce
 	if debounce <= 0 {
 		debounce = defaultLocalWatchDebounce
 	}
-
-	w.wg.Go(func() {
-		defer cancel()
-		a.runLocalWatchLoop(ctx, clean, poll, debounce)
-	})
-}
-
-func (a *Browser) runLocalWatchLoop(ctx context.Context, root string, poll, debounce time.Duration) {
-	prev, prevErr := captureLocalMediaSnapshot(root)
-	offline := prevErr != nil
-
-	ticker := time.NewTicker(poll)
-	defer ticker.Stop()
-
-	var settleTimer *time.Timer
-	var settleC <-chan time.Time
-	stopSettle := func() {
-		if settleTimer != nil {
-			if !settleTimer.Stop() {
-				select {
-				case <-settleTimer.C:
-				default:
+	return fswatch.New(fswatch.Options{
+		PollInterval:   poll,
+		Debounce:       debounce,
+		CaptureOnStart: true,
+		SettleOnTimer:  true,
+		Filter:         localMediaWatchFilter,
+		OnChange: func(ctx context.Context, root string) {
+			a.Update(func() {
+				if ctx.Err() == nil {
+					a.markLocalRootDirty(root)
 				}
-			}
-			settleTimer = nil
-			settleC = nil
-		}
-	}
-	defer stopSettle()
-
-	armSettle := func() {
-		if settleTimer == nil {
-			settleTimer = time.NewTimer(debounce)
-			settleC = settleTimer.C
-			return
-		}
-		if !settleTimer.Stop() {
-			select {
-			case <-settleTimer.C:
-			default:
-			}
-		}
-		settleTimer.Reset(debounce)
-	}
-
-	notifyDirty := func() {
-		a.Update(func() {
-			if ctx.Err() != nil {
-				return
-			}
-			a.markLocalRootDirty(root)
-		})
-	}
-
-	notifyOffline := func() {
-		a.Update(func() {
-			if ctx.Err() != nil || a.SystemPhotos.Active || filepath.Clean(a.Root) != root {
-				return
-			}
-			if !a.Search.Offline {
-				a.markSearchOffline()
-			}
-		})
-	}
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-
-		case <-settleC:
-			settleTimer = nil
-			settleC = nil
-			snap, err := captureLocalMediaSnapshot(root)
-			if err != nil {
-				if !offline {
-					offline = true
-					prev = nil
-					notifyOffline()
+			})
+		},
+		OnOffline: func(ctx context.Context, root string) {
+			a.Update(func() {
+				if ctx.Err() != nil || !a.SourceCaps().Watchable || filepath.Clean(a.Root) != root {
+					return
 				}
-				continue
-			}
-			if offline || !maps.Equal(prev, snap) {
-				offline = false
-				prev = snap
-				armSettle()
-				continue
-			}
-			notifyDirty()
-
-		case <-ticker.C:
-			snap, err := captureLocalMediaSnapshot(root)
-			if err != nil {
-				if !offline {
-					offline = true
-					prev = nil
-					stopSettle()
-					notifyOffline()
+				if !a.Search.Offline {
+					a.markSearchOffline()
 				}
-				continue
-			}
-			if offline {
-				offline = false
-				prev = snap
-				stopSettle()
-				notifyDirty()
-				continue
-			}
-			if !maps.Equal(prev, snap) {
-				prev = snap
-				armSettle()
-				continue
-			}
-			if settleTimer == nil && a.localWatch.retryPending.Load() {
+			})
+		},
+		OnIdle: func(ctx context.Context, _ string) {
+			if a.localWatch.retryPending.Load() {
 				a.Update(func() {
-					if ctx.Err() != nil {
-						return
+					if ctx.Err() == nil {
+						a.trySilentLocalRefresh()
 					}
-					a.trySilentLocalRefresh()
 				})
 			}
-		}
-	}
+		},
+	})
 }
 
-func captureLocalMediaSnapshot(root string) (map[string]localWatchEntry, error) {
-	st, err := os.Stat(root)
-	if err != nil {
-		return nil, err
+func localMediaWatchFilter(_ string, entry fs.DirEntry) fswatch.EntryMode {
+	name := entry.Name()
+	if entry.IsDir() {
+		if strings.HasPrefix(name, ".") {
+			return fswatch.Skip
+		}
+		// Directory metadata also changes when ignored files are added or removed.
+		return fswatch.PresenceOnly
 	}
-	if !st.IsDir() {
-		return nil, os.ErrNotExist
+	if strings.HasPrefix(name, "._") || !entry.Type().IsRegular() || !library.IsSupportedMedia(name) {
+		return fswatch.Skip
 	}
-	snap := make(map[string]localWatchEntry)
-	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			if p == root {
-				return walkErr
-			}
-			return nil
-		}
-		if p == root {
-			return nil
-		}
-		if d.IsDir() {
-			if strings.HasPrefix(d.Name(), ".") {
-				return filepath.SkipDir
-			}
-			rel, err := filepath.Rel(root, p)
-			if err == nil {
-				// Track directory presence without mtime so ignored/temp files never trigger false rescans.
-				snap[rel] = localWatchEntry{isDir: true}
-			}
-			return nil
-		}
-		if strings.HasPrefix(d.Name(), "._") || d.Type()&os.ModeSymlink != 0 {
-			return nil
-		}
-		if !server.IsSupportedMedia(d.Name()) {
-			return nil
-		}
-		info, err := d.Info()
-		if err != nil || !info.Mode().IsRegular() {
-			return nil
-		}
-		rel, err := filepath.Rel(root, p)
-		if err != nil {
-			return nil
-		}
-		snap[rel] = localWatchEntry{
-			size:  info.Size(),
-			mtime: info.ModTime().UnixNano(),
-		}
-		return nil
-	})
-	return snap, err
+	return fswatch.Track
 }
 
 func (a *Browser) markLocalRootDirty(root string) {
-	if a.SystemPhotos.Active || a.Root == "" || filepath.Clean(a.Root) != filepath.Clean(root) {
+	if !a.SourceCaps().Watchable || a.Root == "" || filepath.Clean(a.Root) != filepath.Clean(root) {
 		return
 	}
 	a.localWatch.dirty = true
@@ -347,7 +212,7 @@ func (a *Browser) markLocalRootDirty(root string) {
 }
 
 func (a *Browser) canSilentRefreshLocal(root string) bool {
-	if a.SystemPhotos.Active || a.Root == "" || root == "" {
+	if !a.SourceCaps().Watchable || a.Root == "" || root == "" {
 		return false
 	}
 	if filepath.Clean(a.Root) != filepath.Clean(root) {
@@ -384,7 +249,7 @@ func (a *Browser) trySilentLocalRefresh() {
 
 	a.Jobs.Go(func() {
 		defer cancel()
-		result, err := a.Lib.Scan(ctx, root, func(server.Progress) {})
+		result, err := a.Lib.Scan(ctx, root, func(library.Progress) {})
 		if ctx.Err() != nil {
 			return
 		}
@@ -394,7 +259,7 @@ func (a *Browser) trySilentLocalRefresh() {
 			}
 			w.refreshCancel = nil
 			w.refreshing = false
-			if a.SystemPhotos.Active || filepath.Clean(a.Root) != filepath.Clean(root) {
+			if !a.SourceCaps().Watchable || filepath.Clean(a.Root) != filepath.Clean(root) {
 				return
 			}
 			if err != nil {
@@ -416,7 +281,7 @@ func (a *Browser) trySilentLocalRefresh() {
 	})
 }
 
-func (a *Browser) applyLocalRefresh(result server.Result) bool {
+func (a *Browser) applyLocalRefresh(result library.Result) bool {
 	samePhotos := slices.Equal(a.Photos, result.Photos)
 	sameDirs := equalStringSets(a.Folders.AllFolders(a.Root), result.Directories)
 	wasOffline := a.Search.Offline
@@ -438,7 +303,7 @@ func (a *Browser) applyLocalRefresh(result server.Result) bool {
 	if a.Anchor >= 0 && a.Anchor < len(a.Filtered) {
 		anchorPath = a.Photos[a.Filtered[a.Anchor]].Path
 	}
-	var active server.Photo
+	var active library.Photo
 	if a.Preview.Open && a.Preview.Photo >= 0 && a.Preview.Photo < len(a.Photos) {
 		active = a.Photos[a.Preview.Photo]
 	}

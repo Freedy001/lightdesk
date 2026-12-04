@@ -16,7 +16,7 @@ import (
 
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
-	"lightdesk/internal/server"
+	"lightdesk/internal/library"
 	"lightdesk/internal/ui/state"
 )
 
@@ -37,7 +37,7 @@ func testTempTrash(t *testing.T) func(string) (string, error) {
 func TestMarqueeCopyClipboardAndContextMenuDelete(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	lib := server.New(t.TempDir())
+	lib := library.New(t.TempDir())
 	lib.TrashFile = testTempTrash(t)
 	a := state.New(ctx, lib)
 	updates := make(chan func(), 64)
@@ -146,7 +146,7 @@ func TestPasteAndDropOnlyAllowedInSelectedFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	lib := server.New(t.TempDir())
+	lib := library.New(t.TempDir())
 	lib.TrashFile = testTempTrash(t)
 	a := state.New(ctx, lib)
 	updates := make(chan func(), 64)
@@ -270,7 +270,7 @@ func TestSidebarCreateFolderDragMoveAndCopy(t *testing.T) {
 		}
 	}
 
-	lib := server.New(t.TempDir())
+	lib := library.New(t.TempDir())
 	lib.TrashFile = testTempTrash(t)
 	a := state.New(ctx, lib)
 	updates := make(chan func(), 64)
@@ -453,7 +453,7 @@ func TestSidebarCreateFolderDragMoveAndCopy(t *testing.T) {
 	if filepath.Dir(photo.Path) != newFolder {
 		t.Fatalf("photo path was not updated: %q", photo.Path)
 	}
-	result, err := lib.Copy(ctx, []string{photo.ID}, t.TempDir(), false, func(server.Progress) {})
+	result, err := lib.Copy(ctx, []string{photo.ID}, t.TempDir(), false, func(library.Progress) {})
 	if err != nil || result.Copied != 1 {
 		t.Fatalf("copy after renaming source: %+v, %v", result, err)
 	}
