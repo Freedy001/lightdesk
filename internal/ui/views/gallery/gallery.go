@@ -51,7 +51,8 @@ func View(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, topInse
 
 	// 滚动区铺满主区域，滚动条的上下端给悬浮栏留出空间。
 	view := ui.Scroll(c.Key("gallery")).Absolute().Fill().
-		ScrollbarInsets(topInset, 2, state.GalleryBottomInset, 0).
+		ScrollbarInsets(topInset, state.GalleryScrollbarRightInset, state.GalleryBottomInset, 0).
+		ScrollbarStyle(ui.ScrollbarStyle{TrackWidth: state.GalleryScrollbarTrackWidth}).
 		TrackScroll(&g.Scroll).Focusable().FocusRingOffset(-2).
 		Role(ui.RoleList).Label("照片网格").Multiselectable(true)
 	if g.Drag != nil && g.Drag.Transferring {
@@ -400,7 +401,7 @@ func galleryContextMenu(a *state.Browser, c *ui.Context, el ui.Element) {
 		if m.Item("取消选择").Disabled(len(a.Selected) == 0).Chosen() {
 			a.ClearSelection()
 		}
-		if m.Item("重新扫描").Disabled(a.Root == "" || a.Task != "" || a.Picking).Chosen() {
+		if m.Item("重新扫描").Shortcut(ui.Cmd, ui.KeyR).Disabled(a.Root == "" || a.Task != "" || a.Picking).Chosen() {
 			a.Scan(a.Root)
 		}
 	})

@@ -13,6 +13,22 @@ import (
 	"lightdesk/internal/server"
 )
 
+// startFileOp tracks filesystem work until its result has been applied to the browser.
+func (a *Browser) startFileOp(run func(update func(func()))) {
+	a.fileOpsPending++
+	a.Jobs.Go(func() {
+		run(func(apply func()) {
+			a.Update(func() {
+				a.fileOpsPending--
+				apply()
+				if a.fileOpsPending == 0 {
+					a.trySilentLocalRefresh()
+				}
+			})
+		})
+	})
+}
+
 func (a *Browser) selectedIndicesOrdered() []int {
 	if len(a.Selected) == 0 {
 		return nil
@@ -44,9 +60,11 @@ func (a *Browser) SelectedPhotoPaths() []string {
 	return paths
 }
 
-// CopySelectionToClipboard writes the selected photo file paths to the system
-// clipboard so they can be pasted in Finder, other apps, or another folder.
+// CopySelectionToClipboard prepares files for pasting into Finder or another app.
 func (a *Browser) CopySelectionToClipboard(c *ui.Context) bool {
+	if a.SystemPhotos.Active {
+		return a.copySystemPhotosToClipboard(c.Services())
+	}
 	paths := a.SelectedPhotoPaths()
 	if len(paths) == 0 {
 		return false
@@ -113,9 +131,9 @@ func (a *Browser) ImportFilesToActiveFolder(paths []string) {
 	}
 	folderName := filepath.Base(target)
 	copiedPaths := slices.Clone(paths)
-	a.Jobs.Go(func() {
+	a.startFileOp(func(update func(func())) {
 		res, err := a.Lib.ImportFiles(a.Ctx, target, copiedPaths)
-		a.Update(func() {
+		update(func() {
 			if a.Ctx.Err() != nil || a.SystemPhotos.Active {
 				return
 			}
@@ -141,9 +159,9 @@ func (a *Browser) ImportImageBytesToActiveFolder(data []byte, ext string) {
 	folderName := filepath.Base(target)
 	baseName := "粘贴图片_" + time.Now().Format("20060102_150405")
 	payload := slices.Clone(data)
-	a.Jobs.Go(func() {
+	a.startFileOp(func(update func(func())) {
 		res, err := a.Lib.ImportImageBytes(a.Ctx, target, payload, baseName, ext)
-		a.Update(func() {
+		update(func() {
 			if a.Ctx.Err() != nil || a.SystemPhotos.Active {
 				return
 			}
@@ -241,9 +259,9 @@ func (a *Browser) DeleteSelected() {
 	for _, i := range chosen {
 		ids = append(ids, a.Photos[i].ID)
 	}
-	a.Jobs.Go(func() {
+	a.startFileOp(func(update func(func())) {
 		res, err := a.Lib.Delete(a.Ctx, ids)
-		a.Update(func() {
+		update(func() {
 			if a.Ctx.Err() != nil || a.SystemPhotos.Active {
 				return
 			}
@@ -351,7 +369,7 @@ func (a *Browser) CancelNewFolder() {
 // ConfirmNewFolder creates the requested folder on disk, registers it in the
 // sidebar tree, and selects it.
 func (a *Browser) ConfirmNewFolder() {
-	if a.Lib == nil {
+	if a.Lib == nil || !a.NewFolderOpen || a.Task != "" || a.Picking {
 		return
 	}
 	parent := a.NewFolderParent
@@ -385,9 +403,9 @@ func (a *Browser) DeleteFolder(folderDir string) {
 	if a.Folders != nil {
 		subfolders = a.Folders.SubtreeFolders(folderDir)
 	}
-	a.Jobs.Go(func() {
+	a.startFileOp(func(update func(func())) {
 		res, err := a.Lib.DeleteFolder(a.Ctx, folderDir)
-		a.Update(func() {
+		update(func() {
 			if a.Ctx.Err() != nil || a.SystemPhotos.Active {
 				return
 			}
@@ -439,9 +457,9 @@ func (a *Browser) Undo() {
 
 	switch entry.Kind {
 	case UndoDeletePhotos:
-		a.Jobs.Go(func() {
+		a.startFileOp(func(update func(func())) {
 			res, err := a.Lib.RestorePhotos(a.Ctx, entry.Trashed)
-			a.Update(func() {
+			update(func() {
 				if a.Ctx.Err() != nil || a.SystemPhotos.Active {
 					return
 				}
@@ -473,9 +491,9 @@ func (a *Browser) Undo() {
 
 	case UndoDeleteFolder:
 		name := filepath.Base(entry.Folder)
-		a.Jobs.Go(func() {
+		a.startFileOp(func(update func(func())) {
 			restored, err := a.Lib.RestoreFolder(a.Ctx, entry.Folder, entry.TrashedPath, entry.Photos)
-			a.Update(func() {
+			update(func() {
 				if a.Ctx.Err() != nil || a.SystemPhotos.Active {
 					return
 				}
@@ -513,7 +531,7 @@ func (a *Browser) Undo() {
 			}
 			byDir[m.FromDir] = append(byDir[m.FromDir], m.PhotoID)
 		}
-		a.Jobs.Go(func() {
+		a.startFileOp(func(update func(func())) {
 			var allMoved []server.MovedPhoto
 			var firstErr error
 			for _, dir := range dirs {
@@ -523,7 +541,7 @@ func (a *Browser) Undo() {
 				}
 				allMoved = append(allMoved, res.Moved...)
 			}
-			a.Update(func() {
+			update(func() {
 				if a.Ctx.Err() != nil || a.SystemPhotos.Active {
 					return
 				}
@@ -563,9 +581,9 @@ func (a *Browser) PasteToFolder(c *ui.Context, targetDir string) {
 func (a *Browser) importFilesToFolder(target string, paths []string) {
 	folderName := filepath.Base(target)
 	copiedPaths := slices.Clone(paths)
-	a.Jobs.Go(func() {
+	a.startFileOp(func(update func(func())) {
 		res, err := a.Lib.ImportFiles(a.Ctx, target, copiedPaths)
-		a.Update(func() {
+		update(func() {
 			if a.Ctx.Err() != nil || a.SystemPhotos.Active {
 				return
 			}
@@ -578,9 +596,9 @@ func (a *Browser) importImageBytesToFolder(target string, data []byte, ext strin
 	folderName := filepath.Base(target)
 	baseName := "粘贴图片_" + time.Now().Format("20060102_150405")
 	payload := slices.Clone(data)
-	a.Jobs.Go(func() {
+	a.startFileOp(func(update func(func())) {
 		res, err := a.Lib.ImportImageBytes(a.Ctx, target, payload, baseName, ext)
-		a.Update(func() {
+		update(func() {
 			if a.Ctx.Err() != nil || a.SystemPhotos.Active {
 				return
 			}
@@ -605,9 +623,9 @@ func (a *Browser) MoveSelectedToFolder(targetDir string) {
 		origDirs[a.Photos[i].ID] = filepath.Dir(a.Photos[i].Path)
 	}
 	folderName := filepath.Base(targetDir)
-	a.Jobs.Go(func() {
+	a.startFileOp(func(update func(func())) {
 		res, err := a.Lib.MoveFiles(a.Ctx, ids, targetDir)
-		a.Update(func() {
+		update(func() {
 			if a.Ctx.Err() != nil || a.SystemPhotos.Active {
 				return
 			}
@@ -655,9 +673,9 @@ func (a *Browser) CopySelectedToFolder(targetDir string) {
 		ids = append(ids, a.Photos[i].ID)
 	}
 	folderName := filepath.Base(targetDir)
-	a.Jobs.Go(func() {
+	a.startFileOp(func(update func(func())) {
 		res, err := a.Lib.CopyToFolder(a.Ctx, ids, targetDir)
-		a.Update(func() {
+		update(func() {
 			if a.Ctx.Err() != nil || a.SystemPhotos.Active {
 				return
 			}

@@ -72,6 +72,7 @@ type Library struct {
 	root, cache   string
 	imageCache    string
 	photoSource   PhotoSource
+	systemSource  PhotoSource
 	staged        map[string]Photo
 	stagedRoot    string
 	previewSlots  chan struct{}
@@ -100,6 +101,11 @@ func Exiftool() string {
 	}
 	return ""
 }
+// IsSupportedMedia reports whether filename has a supported photo or video extension.
+func IsSupportedMedia(name string) bool {
+	return supported(name) != ""
+}
+
 func supported(name string) string {
 	switch strings.ToLower(filepath.Ext(name)) {
 	case ".mov", ".mp4":
@@ -161,17 +167,9 @@ func (l *Library) Copy(ctx context.Context, ids []string, dest string, byDate bo
 	if len(ids) == 0 {
 		return result, errors.New("请先选择照片")
 	}
-	dest, e := filepath.Abs(dest)
+	dest, e := resolveCopyDestination(dest)
 	if e != nil {
 		return result, e
-	}
-	dest, e = filepath.EvalSymlinks(dest)
-	if e != nil {
-		return result, e
-	}
-	st, e := os.Stat(dest)
-	if e != nil || !st.IsDir() {
-		return result, errors.New("复制目标必须是已有文件夹")
 	}
 	l.mu.RLock()
 	root, photos := l.root, l.photos
@@ -202,19 +200,12 @@ func (l *Library) Copy(ctx context.Context, ids []string, dest string, byDate bo
 			progress(Progress{Phase: "复制照片", Done: done, Total: len(ids), Name: p.Name,
 				BytesDone: settledBytes + bytes, Transferred: result.Transferred})
 		}
-		target := dest
-		if byDate {
-			target = filepath.Join(dest, p.Date)
-		}
 		e = func() error {
-			if e := os.MkdirAll(target, 0755); e != nil {
-				return e
-			}
-			real, e := filepath.EvalSymlinks(target)
+			real, e := copyTargetDirectory(dest, p.Date, byDate)
 			if e != nil {
 				return e
 			}
-			if !inside(dest, real) || inside(root, real) {
+			if inside(root, real) {
 				return errors.New("目标包含指向其他目录的符号链接")
 			}
 			final := filepath.Join(real, p.Name)
@@ -281,69 +272,12 @@ func (l *Library) Copy(ctx context.Context, ids []string, dest string, byDate bo
 			if e = tmp.Close(); e != nil {
 				return e
 			}
-			if e = os.Chtimes(tmp.Name(), time.Now(), time.Unix(0, p.Modified)); e != nil {
-				return e
-			}
-			// Hard link publishes the completed file atomically without overwriting existing files.
-			if e = os.Link(tmp.Name(), final); e != nil {
+			if e = publishCopy(ctx, tmp.Name(), final, time.Unix(0, p.Modified), buf, advance); e != nil {
 				if os.IsExist(e) {
 					result.Skipped++
 					return nil
 				}
-				// FAT/exFAT cannot create hard links. Reserve the final name exclusively,
-				// then remove an incomplete file on cancellation or failure.
-				in, err := os.Open(tmp.Name())
-				if err != nil {
-					return err
-				}
-				defer in.Close()
-				out, err := os.OpenFile(final, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
-				if os.IsExist(err) {
-					result.Skipped++
-					return nil
-				}
-				if err != nil {
-					return err
-				}
-				complete := false
-				defer func() {
-					out.Close()
-					if !complete {
-						os.Remove(final)
-					}
-				}()
-				for {
-					if ctx.Err() != nil {
-						return ctx.Err()
-					}
-					n, re := in.Read(buf)
-					if n > 0 {
-						wn, we := out.Write(buf[:n])
-						if we != nil {
-							return we
-						}
-						if wn != n {
-							return io.ErrShortWrite
-						}
-						advance(wn)
-					}
-					if re == io.EOF {
-						break
-					}
-					if re != nil {
-						return re
-					}
-				}
-				if err = out.Sync(); err != nil {
-					return err
-				}
-				if err = out.Close(); err != nil {
-					return err
-				}
-				if err = os.Chtimes(final, time.Now(), time.Unix(0, p.Modified)); err != nil {
-					return err
-				}
-				complete = true
+				return e
 			}
 			result.Copied++
 			result.Bytes += total
@@ -384,6 +318,10 @@ func (l *Library) OpenPreview(ctx context.Context, id string) (*os.File, error) 
 	if !ok {
 		return nil, os.ErrNotExist
 	}
+	return l.openPreview(ctx, root, p)
+}
+
+func (l *Library) openPreview(ctx context.Context, root string, p Photo) (*os.File, error) {
 	if e := ctx.Err(); e != nil {
 		return nil, e
 	}

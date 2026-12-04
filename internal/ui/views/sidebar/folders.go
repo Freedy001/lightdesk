@@ -17,6 +17,12 @@ func folderTree(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette) {
 	}
 	f := a.Folders
 	f.ResetRowRects()
+	renameSelected := func() {
+		if f.Selected != "" && !a.FolderRenameField.FocusWithin(c) {
+			f.Outline.List.ScrollIntoView(f.Row)
+			a.RequestRenameFolder(f.Selected)
+		}
+	}
 	outline := ui.Outline(c.Key("folders"), &f.Outline, []string{a.Root}, func(path string) []string {
 		return f.Children[path]
 	}, func(path string) {
@@ -33,6 +39,9 @@ func folderTree(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette) {
 			busy := a.Task != "" || a.Picking
 			if m.Item("新建子文件夹…").Disabled(busy).Chosen() {
 				a.RequestNewFolder(path)
+			}
+			if m.Item("重命名").Disabled(!a.CanRenameFolder(path)).Chosen() {
+				a.RequestRenameFolder(path)
 			}
 			if m.Item("粘贴到此文件夹").Shortcut(ui.Cmd, ui.KeyV).Disabled(busy).Chosen() {
 				a.PasteToFolder(c, path)
@@ -59,6 +68,10 @@ func folderTree(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette) {
 				iconCol = t.Accent
 			}
 			ui.Icon(c, icons.Folder).FontSize(13).TextColor(iconCol)
+			if edit := f.Rename; edit != nil && edit.Path == path {
+				folderRenameInput(a, c, t, edit)
+				return
+			}
 			ui.Text(c, filepath.Base(path)).Grow(1).MinWidth(0).
 				FontSize(12.5).SingleLine().TruncateMiddle()
 			ui.Box(c).Padding(1.5, 6).Radius(999).Background(p.PillBg).Children(func() {
@@ -74,7 +87,7 @@ func folderTree(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette) {
 			f.Selected = path
 			a.ApplyFilters()
 		}
-	})
+	}).OnShortcut(0, ui.KeyF2, renameSelected).OnSubmit(renameSelected)
 	outline.ContextMenu(func(m *ui.Menu) {
 		parent := a.ActiveFolder()
 		if parent == "" {
@@ -94,5 +107,29 @@ func folderTree(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette) {
 				break
 			}
 		}
+	}
+	if edit := f.Rename; edit != nil && edit.Error != "" {
+		ui.Text(c, edit.Error).FillWidth().Padding(3, 4).FontSize(11).TextColor(t.Danger)
+	}
+}
+
+func folderRenameInput(a *state.Browser, c *ui.Context, t *ui.Theme, edit *state.FolderRenameEdit) {
+	border := t.Accent
+	if edit.Error != "" {
+		border = t.Danger
+	}
+	input := ui.TextInputBase(c.Key("folder-name"), &edit.Name).Bind(&a.FolderRenameField).
+		Grow(1).MinWidth(0).Padding(1, 4).Radius(4).FontSize(12.5).
+		Background(t.Background).Border(1, border).TextColor(t.Text).
+		Label("文件夹名称").Description("按回车保存，按 Esc 取消").ReadOnly(edit.Saving).
+		OnChange(func() { edit.Error = "" }).OnSubmit(a.ConfirmFolderRename).
+		OnShortcut(0, ui.KeyEscape, func() {
+			if !edit.Saving {
+				a.CancelFolderRename()
+				a.Folders.Outline.List.Focus(c)
+			}
+		})
+	if input.FocusLeft() && !edit.Saving {
+		a.CancelFolderRename()
 	}
 }

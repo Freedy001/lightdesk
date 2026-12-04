@@ -46,18 +46,19 @@ type runtimeConfig struct {
 }
 
 type Runtime struct {
-	cfg        runtimeConfig
-	version    string
-	lane       chan struct{}
-	pressure   atomic.Int32
-	rerankOn   atomic.Bool
-	client     *http.Client
-	closed     bool
-	embed      *modelProcess
-	rerank     *modelProcess
-	lastRerank bool
-	idle       *time.Timer
-	idleUntil  time.Time
+	cfg           runtimeConfig
+	version       string
+	lane          chan struct{}
+	pressure      atomic.Int32
+	manualIndexes atomic.Int32
+	rerankOn      atomic.Bool
+	client        *http.Client
+	closed        bool
+	embed         *modelProcess
+	rerank        *modelProcess
+	lastRerank    bool
+	idle          *time.Timer
+	idleUntil     time.Time
 }
 
 func computeIndexVersion(embedding modelFiles, dims, embedSide int) string {
@@ -145,6 +146,10 @@ func (r *Runtime) ReconfigureRerank(ctx context.Context, runtimeRoot, modelsDir 
 }
 
 func (r *Runtime) Embed(ctx context.Context, text string, jpeg []byte) ([]float32, error) {
+	return r.embedding(ctx, text, jpeg, false)
+}
+
+func (r *Runtime) embedding(ctx context.Context, text string, jpeg []byte, manualIndex bool) ([]float32, error) {
 	body := embeddingRequest(text, jpeg)
 	var response struct {
 		Data []struct {
@@ -152,7 +157,7 @@ func (r *Runtime) Embed(ctx context.Context, text string, jpeg []byte) ([]float3
 			Embedding []float32 `json:"embedding"`
 		} `json:"data"`
 	}
-	if err := r.invoke(ctx, false, "/v1/embeddings", body, &response); err != nil {
+	if err := r.invoke(ctx, false, "/v1/embeddings", body, &response, manualIndex); err != nil {
 		return nil, err
 	}
 	if len(response.Data) != 1 || response.Data[0].Index != 0 {
@@ -195,7 +200,7 @@ func (r *Runtime) Rerank(ctx context.Context, query string, images [][]byte) ([]
 	var response struct {
 		Results []rerankScore `json:"results"`
 	}
-	if err := r.invoke(ctx, true, "/v1/rerank", body, &response); err != nil {
+	if err := r.invoke(ctx, true, "/v1/rerank", body, &response, false); err != nil {
 		return nil, err
 	}
 	return orderScores(response.Results, len(images))
@@ -228,7 +233,7 @@ func dataURI(jpeg []byte) string {
 	return "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(jpeg)
 }
 
-func (r *Runtime) invoke(ctx context.Context, reranker bool, endpoint string, body, result any) error {
+func (r *Runtime) invoke(ctx context.Context, reranker bool, endpoint string, body, result any, manualIndex bool) error {
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	if err := take(ctx, r.lane); err != nil {
@@ -239,7 +244,7 @@ func (r *Runtime) invoke(ctx context.Context, reranker bool, endpoint string, bo
 		return errors.New("模型包已关闭")
 	}
 	level := platform.MemoryPressure(r.pressure.Load())
-	if level == platform.MemoryCritical {
+	if level == platform.MemoryCritical && !manualIndex {
 		return errors.New("系统内存不足，模型已暂停")
 	}
 
@@ -258,7 +263,7 @@ func (r *Runtime) invoke(ctx context.Context, reranker bool, endpoint string, bo
 		slot, other, files = &r.rerank, &r.embed, *r.cfg.Reranker
 		templateFile = r.cfg.RerankTemplateFile
 	}
-	if level == platform.MemoryWarning {
+	if level != platform.MemoryNormal {
 		stopProcess(other)
 	}
 	if *slot != nil && (*slot).finished() {
@@ -300,21 +305,34 @@ func (r *Runtime) retainReranker() {
 // SetPressure changes residency immediately and returns work to trim idle processes.
 func (r *Runtime) SetPressure(level platform.MemoryPressure) func(context.Context) {
 	r.pressure.Store(int32(level))
-	return func(ctx context.Context) {
-		if take(ctx, r.lane) != nil {
-			return
+	return r.trimForPressure
+}
+
+func (r *Runtime) beginManualIndex(ctx context.Context) func() {
+	r.manualIndexes.Add(1)
+	return func() {
+		if r.manualIndexes.Add(-1) == 0 && platform.MemoryPressure(r.pressure.Load()) == platform.MemoryCritical {
+			r.trimForPressure(context.WithoutCancel(ctx))
 		}
-		defer give(r.lane)
-		switch platform.MemoryPressure(r.pressure.Load()) {
-		case platform.MemoryCritical:
+	}
+}
+
+func (r *Runtime) trimForPressure(ctx context.Context) {
+	if take(ctx, r.lane) != nil {
+		return
+	}
+	defer give(r.lane)
+	switch platform.MemoryPressure(r.pressure.Load()) {
+	case platform.MemoryCritical:
+		if r.manualIndexes.Load() == 0 {
 			stopProcess(&r.embed)
+		}
+		stopProcess(&r.rerank)
+	case platform.MemoryWarning:
+		if r.lastRerank && r.manualIndexes.Load() == 0 {
+			stopProcess(&r.embed)
+		} else {
 			stopProcess(&r.rerank)
-		case platform.MemoryWarning:
-			if r.lastRerank {
-				stopProcess(&r.embed)
-			} else {
-				stopProcess(&r.rerank)
-			}
 		}
 	}
 }

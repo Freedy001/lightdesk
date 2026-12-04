@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"image"
@@ -11,6 +12,7 @@ import (
 	"lightdesk/internal/ui/theme"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -71,6 +73,22 @@ func TestNativeBrowserInteractions(t *testing.T) {
 		}
 	}
 	first, second, third, fourth := card(0), card(1), card(2), card(3)
+	copyToTarget := func(r ui.Rect, byDate bool) {
+		t.Helper()
+		label := "复制到目标文件夹…"
+		if byDate {
+			label = "复制到目标文件夹（按拍摄日期建子文件夹）…"
+		}
+		tt.RightClickAt(center(r))
+		for _, removed := range []string{"移动到文件夹", "复制到文件夹"} {
+			if slices.Contains(tt.Menu(), removed) {
+				t.Fatalf("unexpected menu item %q: %v", removed, tt.Menu())
+			}
+		}
+		if err := tt.ChooseMenuItem(label); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	tt.ClickAt(center(first))
 	chosen(1)
@@ -131,46 +149,73 @@ func TestNativeBrowserInteractions(t *testing.T) {
 	chosen(1)
 
 	a.Destination = t.TempDir()
-	click("复制所选")
+	copyToTarget(first, true)
 	if a.CopyQueue == nil || a.CopyQueue.Total != 1 || !tt.HasText("正在估算剩余时间…") {
 		t.Fatal("copy button did not start an inline copy task")
 	}
 	tt.ClickAt(center(second))
-	click("追加复制")
-	click("追加复制")
+	copyToTarget(second, true)
+	copyToTarget(second, true)
 	if a.CopyQueue == nil || a.CopyQueue.Total != 2 {
 		t.Fatal("appending should add new photos once")
 	}
 	waitFor(func() bool { return a.Task == "" }, tt.Frame)
-	click("查看复制结果")
-	if !a.ResultsOpen || !strings.Contains(a.CopyResult, "已复制 2 张") {
-		t.Fatalf("missing copy result: %q", a.CopyResult)
+	noCopyFeedback := func() {
+		t.Helper()
+		if a.CopyFailures != 0 || tt.HasText("查看复制结果") || tt.HasText("复制结果") || tt.HasText("复制失败 0 张") {
+			t.Fatalf("unexpected copy feedback: %v", tt.Texts())
+		}
 	}
+	noCopyFeedback()
 	for _, p := range a.Photos[:2] {
 		if _, err := os.Stat(filepath.Join(a.Destination, p.Date, p.Name)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	tt.Key(0, ui.KeyEscape)
-	click("复制所选")
+	copyToTarget(second, true)
 	waitFor(func() bool { return a.Task == "" }, tt.Frame)
-	if !strings.Contains(a.CopyResult, "跳过同名文件 1 张") {
-		t.Fatalf("copy collision went unreported: %q", a.CopyResult)
+	noCopyFeedback()
+
+	a.Destination = t.TempDir()
+	blocked := filepath.Join(a.Destination, a.Photos[1].Date)
+	if err := os.WriteFile(blocked, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	copyToTarget(second, true)
+	waitFor(func() bool { return a.Task == "" }, tt.Frame)
+	selected, hasSelection := tt.Find("已选 1 张")
+	failed, hasFailure := tt.Find("复制失败 1 张")
+	if !hasSelection || !hasFailure || failed.X < selected.X+selected.W || failed.Y != selected.Y || tt.HasText("查看复制结果") {
+		t.Fatalf("copy failure should appear beside the selection: selected=%+v, failed=%+v", selected, failed)
+	}
+	a.Destination = blocked
+	copyToTarget(second, true)
+	a.ClearSelection()
+	waitFor(func() bool { return a.Task == "" }, tt.Frame)
+	if !tt.HasText("已选 0 张") || !tt.HasText("复制失败 1 张") {
+		t.Fatalf("copy failure was lost after clearing selection: %v", tt.Texts())
 	}
 
 	a.Destination = t.TempDir()
 	tt.ClickAt(center(first))
-	click("复制所选")
+	copyToTarget(first, true)
 	tt.ClickAt(center(second))
-	click("追加复制")
+	copyToTarget(second, true)
 	click("取消复制")
 	waitFor(func() bool { return a.Task == "" }, tt.Frame)
-	if !strings.Contains(a.CopyResult, "复制已取消") {
-		t.Fatalf("copy was not cancelled: %q", a.CopyResult)
+	if !strings.Contains(a.Status, "复制已取消") {
+		t.Fatalf("copy was not cancelled: %q", a.Status)
 	}
+	noCopyFeedback()
 	pending := a.Photos[1]
 	if _, err := os.Stat(filepath.Join(a.Destination, pending.Date, pending.Name)); !os.IsNotExist(err) {
 		t.Fatalf("queued photo ran after cancellation: %v", err)
+	}
+	a.Destination = t.TempDir()
+	copyToTarget(second, false)
+	waitFor(func() bool { return a.Task == "" }, tt.Frame)
+	if _, err := os.Stat(filepath.Join(a.Destination, pending.Name)); err != nil {
+		t.Fatalf("copy without date folder: %v", err)
 	}
 
 	click("描述照片")
@@ -208,7 +253,6 @@ func TestNativeBrowserInteractions(t *testing.T) {
 		t.Fatalf("RAW filter included %d JPEGs", len(a.Filtered))
 	}
 	a.Destination = t.TempDir()
-	a.ByDate = false
 	if err := tt.RightClick("10-25"); err != nil {
 		t.Fatal(err)
 	}
@@ -435,7 +479,66 @@ func TestCopyStatusFitsOneRowAtMinimumWindowWidth(t *testing.T) {
 	}
 }
 
-func TestHeaderFolderSwitchAndContentHuggingSelectionPill(t *testing.T) {
+func TestClipboardProgressAnimatesInAndOut(t *testing.T) {
+	a := state.New(t.Context(), nil)
+	a.SystemPhotos.Active = true
+	a.SetLibrary(server.Result{Photos: []server.Photo{{ID: "photo", AssetID: "asset", Name: "照片"}}})
+	a.SetSelected(0, true)
+	view := ui.NewTester(rootView(a), 860, 580)
+	footer := func() []byte {
+		frame := view.Image()
+		return bytes.Clone(frame.Pix[len(frame.Pix)-80*frame.Stride:])
+	}
+	selection := footer()
+	q := copyqueue.New(t.Context(), "", view.Now())
+	q.Clipboard, q.Total = true, 1
+	a.Task, a.CopyQueue = state.CopyTask, q
+	view.Frame()
+	entering := footer()
+	view.Advance(100 * time.Millisecond)
+	if bytes.Equal(entering, footer()) {
+		t.Fatal("clipboard progress did not animate in")
+	}
+	view.Advance(400 * time.Millisecond)
+	if !view.HasText("准备剪贴板 · 0/1 张") {
+		t.Fatal("clipboard progress did not appear")
+	}
+
+	a.Task, a.CopyQueue = "", nil
+	view.Frame()
+	if view.HasText("已选 1 张") {
+		t.Fatal("selection appeared before clipboard progress finished leaving")
+	}
+	leaving := footer()
+	view.Advance(100 * time.Millisecond)
+	if bytes.Equal(leaving, footer()) {
+		t.Fatal("clipboard progress did not animate out")
+	}
+	view.Advance(400 * time.Millisecond)
+	if !view.HasText("已选 1 张") {
+		t.Fatalf("selection did not return after the exit animation: %v", view.Texts())
+	}
+	if !bytes.Equal(selection, footer()) {
+		t.Fatal("footer differs from its starting state after the exit animation")
+	}
+}
+
+func TestSystemPhotosCopyOptionsInContextMenu(t *testing.T) {
+	a := state.New(t.Context(), nil)
+	a.SystemPhotos.Active = true
+	a.SetLibrary(server.Result{Photos: []server.Photo{{ID: "photo", AssetID: "asset", Name: "系统相片样本"}}})
+	view := ui.NewTester(rootView(a), 860, 580)
+	if err := view.RightClick("系统相片样本"); err != nil {
+		t.Fatal(err)
+	}
+	for _, label := range []string{"复制到目标文件夹…", "复制到目标文件夹（按拍摄日期建子文件夹）…"} {
+		if !slices.Contains(view.Menu(), label) {
+			t.Fatalf("missing %q in system photo menu: %v", label, view.Menu())
+		}
+	}
+}
+
+func TestContentHuggingSelectionPill(t *testing.T) {
 	a := state.New(context.Background(), nil)
 	a.Photos = []server.Photo{
 		{ID: "p1", Name: "DSC00001.JPG", Size: 4_800_000, Date: "2026-10-25", Kind: "JPEG"},
@@ -452,24 +555,10 @@ func TestHeaderFolderSwitchAndContentHuggingSelectionPill(t *testing.T) {
 		t.Fatal("bottom-right selection pill should be hidden when zero photos are selected")
 	}
 
-	// "创建文件夹" switch sits directly to the left of "复制所选" in the top-right header.
-	sw, ok := tt.AccessByRole(ui.RoleSwitch, "创建文件夹")
-	if !ok {
-		t.Fatal("missing macOS switch labeled 创建文件夹")
-	}
-	copyRect, ok := tt.Find("复制所选")
-	if !ok {
-		t.Fatal("missing 复制所选 button")
-	}
-	if sw.Bounds.X+sw.Bounds.W > copyRect.X || sw.Bounds.Y > 80 {
-		t.Fatalf("switch %+v should sit to the left of 复制所选 %+v in header", sw.Bounds, copyRect)
-	}
-
-	// Clicking the switch toggles a.ByDate.
-	before := a.ByDate
-	tt.ClickAt(sw.Bounds.X+sw.Bounds.W/2, sw.Bounds.Y+sw.Bounds.H/2)
-	if a.ByDate == before {
-		t.Fatal("clicking 创建文件夹 switch did not toggle a.ByDate")
+	for _, label := range []string{"创建文件夹", "复制所选", "重新扫描"} {
+		if _, found := tt.Find(label); found {
+			t.Fatalf("obsolete control %q is visible", label)
+		}
 	}
 
 	// Selecting photos reveals the content-hugging bottom-right Liquid Glass pill.

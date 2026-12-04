@@ -65,13 +65,9 @@ type MoveResult struct {
 // CreateFolder creates a new subfolder named name inside parentDir (which must
 // lie within the scanned library root) and returns its canonical path.
 func (l *Library) CreateFolder(parentDir, name string) (string, error) {
-	name = strings.TrimSpace(name)
-	if name == "" {
-		return "", errors.New("请输入文件夹名称")
-	}
-	if name == "." || name == ".." || strings.HasPrefix(name, ".") ||
-		strings.ContainsAny(name, `/\:`+"\x00") {
-		return "", errors.New("文件夹名称不能包含斜杠、冒号或以点开头")
+	name, err := folderName(name)
+	if err != nil {
+		return "", err
 	}
 	_, realParent, _, err := l.resolveTargetDir(parentDir)
 	if err != nil {
@@ -90,6 +86,17 @@ func (l *Library) CreateFolder(parentDir, name string) (string, error) {
 		return "", err
 	}
 	return newPath, nil
+}
+
+func folderName(name string) (string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "", errors.New("请输入文件夹名称")
+	}
+	if strings.HasPrefix(name, ".") || strings.ContainsAny(name, `/\:`+"\x00") {
+		return "", errors.New("文件夹名称不能包含斜杠、冒号或以点开头")
+	}
+	return name, nil
 }
 
 // DeleteFolder moves a subfolder inside the scanned library root to Trash
@@ -580,8 +587,7 @@ func (l *Library) resolveTargetDir(targetDir string) (root, realTarget, scope st
 	if root == "" {
 		return "", "", "", errors.New("尚未打开照片来源")
 	}
-	targetDir = strings.TrimSpace(targetDir)
-	if targetDir == "" {
+	if strings.TrimSpace(targetDir) == "" {
 		return "", "", "", errors.New("请先选择目标文件夹")
 	}
 	absTarget, err := filepath.Abs(targetDir)

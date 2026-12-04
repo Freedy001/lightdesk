@@ -117,6 +117,61 @@ func scanPhotos(t *testing.T, lib *server.Library, root string) {
 	}
 }
 
+func TestSystemPhotoIndexUsesAssetIDsAndInvalidatesEdits(t *testing.T) {
+	lib, service, _ := photosFixture(t, 1)
+	local, _ := lib.SearchSnapshot()
+	first := server.Photo{ID: "first:1", AssetID: "first/L0/001", Modified: 1}
+	second := server.Photo{ID: "second:1", AssetID: "second/L0/001", Modified: 1}
+	video := server.Photo{ID: "video:1", AssetID: "video/L0/001", Kind: server.VideoKind}
+	scope := lib.SetSystemSearchPhotos([]server.Photo{first, second, video}, true)
+	if scope.ID == local.ID || !scope.IsSystemPhotos() || !scope.Complete {
+		t.Fatalf("unexpected search source: %+v", scope)
+	}
+	if current, photos := lib.SearchSnapshot(); current != scope || !slices.Equal(photos, []server.Photo{first, second}) {
+		t.Fatalf("system photo snapshot = %+v, %+v", current, photos)
+	}
+	if same := lib.SetSystemSearchPhotos([]server.Photo{second, first}, true); same != scope {
+		t.Fatal("unchanged photos replaced the search snapshot")
+	}
+
+	ctx := t.Context()
+	db, err := service.openIndex(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.ExecContext(ctx, "INSERT INTO search_sources VALUES (?)", scope.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{first.AssetID, second.AssetID} {
+		if _, err := db.ExecContext(ctx, `INSERT INTO photo_vectors (source, version, path, size, modified, vector)
+			VALUES (?, 'test', ?, 0, 1, zeroblob(4))`, scope.ID, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, photos := lib.SearchSnapshot()
+	status, pending, removed, err := readIndexState(ctx, db, scope, photos, "test")
+	if err != nil || status.Ready != 2 || len(pending)+len(removed) != 0 {
+		t.Fatalf("ready=%+v, pending=%v, removed=%v, err=%v", status, pending, removed, err)
+	}
+
+	edited := first
+	edited.ID, edited.Modified = "first:2", 2
+	updated := lib.SetSystemSearchPhotos([]server.Photo{edited}, true)
+	if updated == scope || updated.ID != scope.ID || lib.ValidateSearchPhoto(scope, first) == nil || lib.ValidateSearchPhoto(updated, edited) != nil {
+		t.Fatal("edited and removed assets should invalidate the previous snapshot")
+	}
+	_, photos = lib.SearchSnapshot()
+	status, pending, removed, err = readIndexState(ctx, db, updated, photos, "test")
+	if err != nil || status.Ready != 0 || !slices.Equal(pending, []server.Photo{edited}) || !slices.Equal(removed, []string{second.AssetID}) {
+		t.Fatalf("after edit: ready=%+v, pending=%v, removed=%v, err=%v", status, pending, removed, err)
+	}
+	lib.ClearSystemSearchPhotos()
+	if current, _ := lib.SearchSnapshot(); current != local {
+		t.Fatalf("system source leaked into local search: %+v", current)
+	}
+}
+
 func TestContentSearchStagesAndScope(t *testing.T) {
 	lib, service, _ := photosFixture(t, 25)
 	model := &fixtureModel{version: "test-1"}

@@ -142,22 +142,18 @@ func inlineIndexChip(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palet
 		tip = fmt.Sprintf("已索引 %d / %d 张，另有 %d 张失败（点击查看并重试）", s.Index.Ready, s.Index.Total, s.Index.Failed)
 	case state.ModelIndexUnindexed:
 		showDot = false
-		switch s.Pressure {
-		case platform.MemoryCritical:
-			bg, fg = p.AmberSoft, p.Amber
-			label = "内存不足"
-			tip = "系统内存严重不足，恢复后可开始为当前目录建立内容索引"
-		case platform.MemoryWarning:
+		if s.CanForceResumeIndex() {
 			bg, fg = p.AmberSoft, p.Amber
 			label = "强制建库"
 			accessLabel = "强制建库"
-			tip = fmt.Sprintf("系统内存紧张，点击可强制为当前目录 %d 张照片开始后台建库", s.Index.Total)
-			onClick = a.StartSearchIndex
-		default:
+			tip = fmt.Sprintf("系统内存紧张，可强制为 %d 张照片建立索引", s.Index.Total)
+		} else {
 			bg, fg = p.CobaltSoft, p.Cobalt
 			label = "开始建库"
 			accessLabel = "开始建库"
-			tip = fmt.Sprintf("当前目录 %d 张照片尚未建立内容索引，点击开始后台建库", s.Index.Total)
+			tip = fmt.Sprintf("%d 张照片尚未建立内容索引", s.Index.Total)
+		}
+		if !a.SystemPhotos.Active {
 			onClick = a.StartSearchIndex
 		}
 	}
@@ -178,7 +174,7 @@ func inlineIndexChip(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palet
 	*wasPressed = pressed
 	*prevPopoverOpen = s.IndexPopoverOpen
 	btn.OnClick(func() {
-		if phase == state.ModelIndexUnindexed && s.Pressure != platform.MemoryCritical {
+		if phase == state.ModelIndexUnindexed {
 			onClick()
 			return
 		}

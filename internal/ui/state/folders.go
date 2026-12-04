@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"github.com/egoist/mygo/ui"
+	"lightdesk/internal/server"
 )
 
 // FolderNavigation tracks the directory hierarchy, per-folder photo counts,
@@ -19,6 +20,7 @@ type FolderNavigation struct {
 	RowRects      map[string]ui.Rect
 	DropTarget    string
 	TabRect       ui.Rect
+	Rename        *FolderRenameEdit
 }
 
 // NewFolderNavigation constructs a FolderNavigation rooted at root.
@@ -49,6 +51,23 @@ func (f *FolderNavigation) SetDirectories(root string, directories []string) {
 	f.Outline.Generation++
 }
 
+func (f *FolderNavigation) applyRename(root string, rename server.FolderRename) {
+	dirs := f.AllFolders(root)
+	for i, path := range dirs {
+		updated := rename.Path(path)
+		if updated != path && f.Outline.Open.Has(path) {
+			f.Outline.Open.Remove(path)
+			f.Outline.Open.Add(updated)
+		}
+		dirs[i] = updated
+	}
+	slices.Sort(dirs)
+	f.SetDirectories(rename.Root, dirs)
+	f.Selected = rename.Path(f.Selected)
+	f.PendingSelect = f.Selected
+	f.DropTarget = rename.Path(f.DropTarget)
+}
+
 // AddFolder registers a newly created directory beneath parent in sorted order.
 func (f *FolderNavigation) AddFolder(parent, newPath string) {
 	if f.Children == nil {
@@ -74,6 +93,9 @@ func (f *FolderNavigation) AddFolder(parent, newPath string) {
 func (f *FolderNavigation) RemoveFolder(target string) {
 	if target == "" {
 		return
+	}
+	if f.Rename != nil && (f.Rename.Path == target || isSubpath(target, f.Rename.Path)) {
+		f.Rename = nil
 	}
 	parent := filepath.Dir(target)
 	if kids := f.Children[parent]; len(kids) > 0 {

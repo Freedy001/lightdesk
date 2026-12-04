@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"math"
-	"strings"
 	"time"
 
 	"lightdesk/internal/server"
@@ -13,20 +12,14 @@ import (
 
 const speedWindow = 2 * time.Second
 
-// Item is a single photo queued for copying.
-type Item struct {
-	ID   string
-	Size int64
-}
-
 type key struct {
 	id     string
 	byDate bool
 }
 
-// Batch is a group of deduplicated photo IDs sharing the same byDate setting.
+// Batch is a group of deduplicated photos sharing the same byDate setting.
 type Batch struct {
-	IDs    []string
+	Photos []server.Photo
 	Bytes  int64
 	ByDate bool
 }
@@ -41,6 +34,7 @@ type Queue struct {
 	Ctx         context.Context
 	Destination string
 	Started     time.Time
+	Clipboard   bool
 
 	seen    map[key]bool
 	pending []Batch
@@ -66,25 +60,29 @@ func New(ctx context.Context, destination string, started time.Time) *Queue {
 
 // Enqueue appends any unseen items as a new batch and reports whether the queue
 // transitioned from empty to non-empty (i.e. the caller should start processing).
-func (q *Queue) Enqueue(items []Item, byDate bool) (shouldStart bool) {
+func (q *Queue) Enqueue(photos []server.Photo, byDate bool) (shouldStart bool) {
 	if q.seen == nil {
 		q.seen = make(map[key]bool)
 	}
 	batch := Batch{ByDate: byDate}
-	for _, item := range items {
-		k := key{id: item.ID, byDate: byDate}
+	for _, photo := range photos {
+		id := photo.ID
+		if photo.AssetID != "" {
+			id = photo.AssetID
+		}
+		k := key{id: id, byDate: byDate}
 		if q.seen[k] {
 			continue
 		}
 		q.seen[k] = true
-		batch.IDs = append(batch.IDs, item.ID)
-		batch.Bytes += item.Size
+		batch.Photos = append(batch.Photos, photo)
+		batch.Bytes += photo.Size
 	}
-	if len(batch.IDs) == 0 {
+	if len(batch.Photos) == 0 {
 		return false
 	}
 	start := q.Total == 0
-	q.Total += len(batch.IDs)
+	q.Total += len(batch.Photos)
 	q.TotalBytes += batch.Bytes
 	q.pending = append(q.pending, batch)
 	return start
@@ -111,36 +109,33 @@ func (q *Queue) HasPending() bool {
 func (q *Queue) SettleBatch(batch Batch, result server.CopyResult, finished time.Time) {
 	q.Result.Copied += result.Copied
 	q.Result.Skipped += result.Skipped
-	q.Result.Bytes += result.Bytes
 	q.Result.Transferred += result.Transferred
 	q.RecordSpeedSample(finished, q.Result.Transferred)
 	q.Result.Errors = append(q.Result.Errors, result.Errors...)
-	q.Settled += len(batch.IDs)
+	q.Settled += len(batch.Photos)
 	q.SettledBytes += batch.Bytes
 	if result.Cancelled || (q.Ctx != nil && q.Ctx.Err() != nil) {
 		q.Result.Cancelled = true
 	}
 }
 
-// Summary formats the final status line and detailed result modal text.
-func (q *Queue) Summary(err error) (status, detail string) {
+// Status describes the outcome of the completed queue.
+func (q *Queue) Status(err error) string {
 	result := q.Result
-	status = fmt.Sprintf("已复制 %d 张照片", result.Copied)
-	heading := status
 	switch {
+	case result.Cancelled && q.Clipboard:
+		return "已取消复制到剪贴板"
 	case result.Cancelled:
-		status = "复制已取消，已完成的文件保留"
-		heading = fmt.Sprintf("复制已取消 · 已复制 %d 张", result.Copied)
+		return "复制已取消，已完成的文件保留"
 	case err != nil:
-		status = "复制失败 · " + format.Error(err)
-		heading = fmt.Sprintf("%s · 已复制 %d 张", status, result.Copied)
+		return "复制失败 · " + format.Error(err)
+	case result.Copied == 0 && len(result.Errors) > 0:
+		return "复制失败 · " + result.Errors[0]
+	case q.Clipboard:
+		return fmt.Sprintf("已复制 %d 张照片到剪贴板", result.Copied)
+	default:
+		return fmt.Sprintf("已复制 %d 张照片", result.Copied)
 	}
-	detail = fmt.Sprintf("%s · %s\n跳过同名文件 %d 张 · 失败 %d 张",
-		heading, format.Bytes(result.Bytes), result.Skipped, len(result.Errors))
-	if len(result.Errors) > 0 {
-		detail += "\n\n" + strings.Join(result.Errors, "\n")
-	}
-	return status, detail
 }
 
 // RecordSpeedSample appends a transferred-byte sample and prunes old ones outside the window.

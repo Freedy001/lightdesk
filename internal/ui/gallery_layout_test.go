@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"image"
 	"image/color"
 	"image/draw"
@@ -134,6 +135,42 @@ func TestGalleryLayoutToggleCropsThumbnailsAndKeepsPreview(t *testing.T) {
 	slider, found = tt.AccessByRole(ui.RoleSlider, "缩略图大小")
 	if !found || slider.Bounds.W < 72 {
 		t.Fatalf("thumbnail size slider %+v should expand in wider windows", slider.Bounds)
+	}
+}
+
+func TestGalleryCompactSquaresKeepScrollbarClearOfCards(t *testing.T) {
+	a := state.New(t.Context(), nil)
+	photos := make([]server.Photo, 24)
+	for i := range photos {
+		name := fmt.Sprintf("photo-%02d.png", i)
+		photos[i] = server.Photo{ID: name, Name: name, Kind: "PNG"}
+	}
+	a.SetLibrary(server.Result{Root: "/photos", Photos: photos})
+	const width = 860
+	tt := ui.NewTesterWith(rootView(a), width, 640, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+	if err := tt.Click("紧凑正方形"); err != nil {
+		t.Fatal(err)
+	}
+	grid := a.GridLayout(a.Gallery.Width, a.GalleryTopInset())
+	last := a.Filtered[grid.Cols-1]
+	card, ok := tt.AccessByRole(ui.RoleListItem, a.Photos[last].Name)
+	if !ok {
+		t.Fatal("missing rightmost tile in the first row")
+	}
+
+	barX, barY := float32(width-7), grid.Top+16
+	tt.Move(barX, barY)
+	r := card.Bounds
+	tt.ClickAt(r.X+r.W-1, r.Y+r.H/2)
+	if !a.IsSelected(last) || a.Gallery.Scroll.Y != 0 {
+		t.Fatal("clicking the right edge of a square tile should select it without scrolling")
+	}
+	tt.Move(barX, barY)
+	tt.Press(barX, barY)
+	tt.Move(barX, barY+72)
+	tt.Release(barX, barY+72)
+	if a.Gallery.Scroll.Y <= 0 || !a.IsSelected(last) {
+		t.Fatal("dragging the scrollbar should scroll without changing the selection")
 	}
 }
 

@@ -101,37 +101,36 @@ type PhotoSearch struct {
 	RemoteTestMsg string
 	RemoteDims    int
 
-	Index               search.IndexStatus
-	Indexing, Paused    bool
-	IgnoreMemoryWarning bool
-	IndexErr            string
-	IndexCompletedSeq   uint64
-	Offline             bool
-	Phase               SearchPhase
-	Done, Total         int
-	QueryErr            string
-	Pressure            platform.MemoryPressure
+	*photoIndexState
+	IndexCompletedSeq uint64
+	Phase             SearchPhase
+	Done, Total       int
+	QueryErr          string
+	Pressure          platform.MemoryPressure
 
-	service                  *search.Service
-	model                    search.Backend
-	configFile               string
-	defaultModelsDir         string
-	source                   server.PhotoSource
-	scanning                 bool
-	indexEpoch, searchEpoch  uint64
-	cacheEpoch               uint64
-	indexCancel, queryCancel context.CancelFunc
-	downloadCancels          map[string]context.CancelFunc
-	pendingRemovals          []search.LocalModelSpec
-	remoteDirty              bool
-	pendingMode              search.BackendMode
-	postApplyWarn            string
-	candidates, deferred     []server.Photo
+	service              *search.Service
+	model                search.Backend
+	configFile           string
+	defaultModelsDir     string
+	source               server.PhotoSource
+	scanning             bool
+	indexSources         map[string]*photoIndexState
+	searchEpoch          uint64
+	cacheEpoch           uint64
+	queryCancel          context.CancelFunc
+	downloadCancels      map[string]context.CancelFunc
+	pendingRemovals      []search.LocalModelSpec
+	remoteDirty          bool
+	pendingMode          search.BackendMode
+	postApplyWarn        string
+	candidates, deferred []server.Photo
 }
 
 func newPhotoSearch(lib *server.Library) PhotoSearch {
 	cfg := search.DefaultConfig()
 	return PhotoSearch{
+		photoIndexState:   &photoIndexState{},
+		indexSources:      make(map[string]*photoIndexState),
 		Config:            cfg,
 		DraftConfig:       cfg,
 		DownloadPanelOpen: true,
@@ -223,14 +222,11 @@ func (a *Browser) ScanProgressText() string {
 }
 
 func (s *PhotoSearch) IndexBlockedByMemory() bool {
-	if s.Pressure == platform.MemoryCritical {
-		return true
-	}
-	return s.Pressure == platform.MemoryWarning && !s.IgnoreMemoryWarning
+	return s.photoIndexState.blockedByMemory(s.Pressure)
 }
 
 func (s *PhotoSearch) CanForceResumeIndex() bool {
-	return !s.Offline && s.Pressure == platform.MemoryWarning
+	return !s.Offline && s.Pressure != platform.MemoryNormal
 }
 
 func (s *PhotoSearch) ModelIndexPhase() ModelIndexPhase {
@@ -254,7 +250,7 @@ func (s *PhotoSearch) ModelIndexPhase() ModelIndexPhase {
 			return ModelIndexError
 		case s.Paused:
 			return ModelIndexPausedUser
-		case s.Pressure != platform.MemoryNormal:
+		case s.IndexBlockedByMemory():
 			return ModelIndexPausedMemory
 		default:
 			return ModelIndexNone
@@ -273,7 +269,7 @@ func (s *PhotoSearch) ModelIndexPhase() ModelIndexPhase {
 }
 
 func (a *Browser) ModelIndexPhase() ModelIndexPhase {
-	if a.SystemPhotos.Active {
+	if a.SystemPhotos.Active && !a.Search.source.IsSystemPhotos() {
 		return ModelIndexNone
 	}
 	return a.Search.ModelIndexPhase()
@@ -334,24 +330,21 @@ func (s *PhotoSearch) ModelIndexProgressText() string {
 func (s *PhotoSearch) ModelIndexDetailNote() string {
 	switch s.ModelIndexPhase() {
 	case ModelIndexRunning:
-		if s.Pressure == platform.MemoryWarning && s.IgnoreMemoryWarning {
-			return "系统内存紧张，正按手动指令继续建库（已自动卸载闲置精排进程）。"
+		if s.CanForceResumeIndex() && !s.IndexBlockedByMemory() {
+			return "系统内存不足，正在按手动指令继续建库。"
 		}
 		return ""
 	case ModelIndexPausedMemory:
 		if s.Pressure == platform.MemoryCritical {
-			return "系统内存严重不足，建库与搜索已自动暂停，内存恢复后将自动继续。"
+			return "系统内存严重不足，建库与搜索已自动暂停。内存恢复后将自动建库，也可点「强制继续」。"
 		}
 		if s.Index.Ready > 0 {
 			return fmt.Sprintf("系统内存紧张，已自动暂停（已索引的 %d 张仍可搜索）；恢复后将自动继续，也可点「强制继续」。", s.Index.Ready)
 		}
 		return "系统内存紧张，已自动暂停建库；恢复后将自动继续，也可点「强制继续」。"
 	case ModelIndexPausedUser:
-		if s.Pressure == platform.MemoryCritical {
-			return "当前系统内存严重不足，待内存恢复后可继续建库。"
-		}
-		if s.Pressure == platform.MemoryWarning {
-			return "当前系统内存紧张，可等待恢复，或点「强制继续」立即建库。"
+		if s.CanForceResumeIndex() {
+			return "当前系统内存不足，可点「强制继续」立即建库。"
 		}
 		return ""
 	case ModelIndexError:
@@ -369,12 +362,14 @@ func progressFraction(done, total int) float64 {
 }
 
 func (a *Browser) AnyIndexRingActive() bool {
-	return a.ScanActive() || (!a.SystemPhotos.Active && a.Search.ModelIndexActive()) || a.Search.DownloadingAny()
+	return a.ScanActive() || (a.ModelIndexPhase() != ModelIndexNone && a.Search.ModelIndexActive()) ||
+		a.Search.DownloadingAny() || len(a.Search.BackgroundIndexes()) > 0
 }
 
 func (a *Browser) IndexIndicatorVisible() bool {
 	phase := a.ModelIndexPhase()
-	return a.ScanActive() || a.Search.DownloadingAny() || (phase != ModelIndexNone && phase != ModelIndexComplete)
+	return a.ScanActive() || a.Search.DownloadingAny() || (phase != ModelIndexNone && phase != ModelIndexComplete) ||
+		len(a.Search.BackgroundIndexes()) > 0
 }
 
 func (s *PhotoSearch) SidebarModelReady() bool { return s.HasModel() && !s.LoadingModel }
@@ -1045,12 +1040,15 @@ func (a *Browser) activateSearchConfig(cfg search.Config, persist, enableIndex b
 				a.flushPendingSearchApply()
 				return
 			}
-			a.stopSearchIndex()
+			s.photoIndexState.stop()
+			for _, index := range s.indexSources {
+				index.stop()
+				if model == nil || model.IndexVersion() != activeVersion {
+					*index = photoIndexState{Offline: index.Offline}
+				}
+			}
 			s.stopQuery()
 			s.model = model
-			if model == nil || model.IndexVersion() != activeVersion {
-				s.Index, s.IndexErr, s.Paused, s.IgnoreMemoryWarning = search.IndexStatus{}, "", false, false
-			}
 			if s.Submitted != "" {
 				a.ClearContentSearch()
 			}
@@ -1062,7 +1060,7 @@ func (a *Browser) activateSearchConfig(cfg search.Config, persist, enableIndex b
 			}
 			a.RefreshSearchAssetStatus()
 			a.applySearchPressure(s.Pressure)
-			a.refreshSearchIndex(search.IndexOptions{Enable: enableIndex})
+			a.refreshSearchIndex(search.IndexOptions{Enable: enableIndex && !a.SystemPhotos.Active})
 			a.refreshSearchCacheInfo()
 			a.flushPendingSearchApply()
 		})
@@ -1158,21 +1156,21 @@ func (a *Browser) applySearchPressure(level platform.MemoryPressure) {
 	}
 	old := s.Pressure
 	s.Pressure = level
-	if level == platform.MemoryNormal || level == platform.MemoryCritical {
-		s.IgnoreMemoryWarning = false
-	}
-	if s.IndexBlockedByMemory() {
-		a.stopSearchIndex()
-	}
-	if level == platform.MemoryCritical && s.queryCancel != nil {
-		a.CancelContentSearch()
-		s.QueryErr = "系统内存不足，搜索已暂停"
-	}
 	if runtime, ok := s.model.(*search.Runtime); ok {
 		trim := runtime.SetPressure(level)
 		if level != platform.MemoryNormal {
 			a.Jobs.Go(func() { trim(a.Ctx) })
 		}
+	}
+	a.applyIndexPressure(s.photoIndexState, old)
+	for _, index := range s.indexSources {
+		if index != s.photoIndexState {
+			a.applyIndexPressure(index, old)
+		}
+	}
+	if level == platform.MemoryCritical && s.queryCancel != nil {
+		a.CancelContentSearch()
+		s.QueryErr = "系统内存不足，搜索已暂停"
 	}
 	if old != platform.MemoryNormal && level == platform.MemoryNormal && !s.Indexing {
 		a.refreshSearchIndex(search.IndexOptions{})
@@ -1183,26 +1181,30 @@ func (a *Browser) suspendSearchForScan() {
 	s := &a.Search
 	s.scanning = true
 	s.stopQuery()
-	a.stopSearchIndex()
 }
 
-func (a *Browser) finishSearchScan() {
+func (a *Browser) finishSearchScan(preserveIndexSettings bool) {
 	s := &a.Search
 	s.scanning = false
 	scope := a.Lib.PhotoSource()
 	changed := scope.ID != s.source.ID || scope.Root != s.source.Root
+	options := search.IndexOptions{}
+	if changed {
+		if preserveIndexSettings {
+			options.Enable = s.Index.Enabled
+		}
+		s.setIndexSource(scope)
+	}
 	s.source = scope
 	s.Offline = scope.ID != "" && !scope.Available()
 	if changed {
-		s.Index = search.IndexStatus{}
-		s.IndexErr, s.QueryErr = "", ""
-		s.Paused, s.IgnoreMemoryWarning = false, false
+		s.QueryErr = ""
 		s.Submitted, s.Phase = "", SearchIdle
 		a.applyBrowseFilters()
 	} else if s.Submitted != "" {
 		a.searchWithFilters(false)
 	}
-	a.refreshSearchIndex(search.IndexOptions{})
+	a.refreshSearchIndex(options)
 	a.refreshSearchCacheInfo()
 }
 
@@ -1210,7 +1212,7 @@ func (a *Browser) markSearchOffline() {
 	s := &a.Search
 	s.Offline = true
 	s.stopQuery()
-	a.stopSearchIndex()
+	s.photoIndexState.stop()
 	if s.Submitted != "" {
 		s.Phase = SearchError
 		a.setSearchResults(nil, false)
@@ -1218,94 +1220,18 @@ func (a *Browser) markSearchOffline() {
 }
 
 func (a *Browser) StartSearchIndex() {
-	s := &a.Search
-	s.Paused = false
-	if s.Pressure == platform.MemoryWarning {
-		s.IgnoreMemoryWarning = true
-	}
-	a.refreshSearchIndex(search.IndexOptions{Enable: true})
+	a.Search.Paused = false
+	a.refreshSearchIndex(search.IndexOptions{Enable: true, Manual: true})
 }
 
 func (a *Browser) PauseSearchIndex() {
 	a.Search.Paused = true
-	a.Search.IgnoreMemoryWarning = false
-	a.stopSearchIndex()
+	a.Search.photoIndexState.stop()
 }
 
 func (a *Browser) RetrySearchIndex() {
-	s := &a.Search
-	s.Paused = false
-	if s.Pressure == platform.MemoryWarning {
-		s.IgnoreMemoryWarning = true
-	}
-	a.refreshSearchIndex(search.IndexOptions{Retry: true})
-}
-
-func (a *Browser) stopSearchIndex() {
-	s := &a.Search
-	s.indexEpoch++
-	if s.indexCancel != nil {
-		s.indexCancel()
-		s.indexCancel = nil
-	}
-	s.Indexing = false
-}
-
-func (a *Browser) refreshSearchIndex(options search.IndexOptions) {
-	s := &a.Search
-	if a.Update == nil || !s.HasModel() || s.LoadingModel || s.source.ID == "" || s.Offline || s.scanning || a.Ctx.Err() != nil {
-		return
-	}
-	a.stopSearchIndex()
-	options.Inspect = s.Paused || s.IndexBlockedByMemory()
-	if options.Inspect && !options.Enable {
-		options.Retry = false
-	}
-	id, model := s.indexEpoch, s.model
-	ctx, cancel := context.WithCancel(a.Ctx)
-	s.indexCancel, s.Indexing, s.IndexErr = cancel, !options.Inspect && (s.Index.Enabled || options.Enable), ""
-	hadPending := false
-	a.Jobs.Go(func() {
-		defer cancel()
-		err := s.service.SyncIndex(ctx, model, options, func(status search.IndexStatus) {
-			doneNow := false
-			if status.Enabled && status.Total > 0 {
-				if status.Ready+status.Failed < status.Total {
-					hadPending = true
-				} else if hadPending && status.Failed == 0 {
-					doneNow = true
-					hadPending = false
-				}
-			}
-			a.Update(func() {
-				if s.indexEpoch == id {
-					s.Index = status
-					s.Indexing = !options.Inspect && status.Enabled && (status.Total == 0 || status.Ready+status.Failed < status.Total)
-					if status.Enabled && status.Total > 0 && status.Ready+status.Failed >= status.Total {
-						s.IgnoreMemoryWarning = false
-					}
-					if doneNow {
-						s.IndexCompletedSeq++
-					}
-				}
-			})
-		})
-		a.Update(func() {
-			if s.indexEpoch != id {
-				return
-			}
-			s.indexCancel, s.Indexing = nil, false
-			if err == nil && s.Index.Total > 0 && s.Index.Ready+s.Index.Failed >= s.Index.Total {
-				s.IgnoreMemoryWarning = false
-			}
-			if errors.Is(err, server.ErrPhotoSourceUnavailable) {
-				a.markSearchOffline()
-			} else if err != nil && !errors.Is(err, context.Canceled) {
-				s.IndexErr = err.Error()
-			}
-			a.refreshSearchCacheInfo()
-		})
-	})
+	a.Search.Paused = false
+	a.refreshSearchIndex(search.IndexOptions{Retry: true, Manual: true})
 }
 
 func (a *Browser) ClearContentSearch() {
@@ -1330,15 +1256,16 @@ func (a *Browser) SearchDraftChanged() {
 }
 
 func (a *Browser) SubmitContentSearch() {
-	if a.SystemPhotos.Active {
-		return
-	}
 	s := &a.Search
 	if !s.HasModel() {
 		a.OpenSearchSettings()
 		return
 	}
-	if !s.CanSearch() {
+	if a.SystemPhotos.Active && a.ModelIndexPhase() == ModelIndexUnindexed {
+		s.IndexPopoverOpen = true
+		return
+	}
+	if !s.CanSearch() || a.SystemAlbumLoading() {
 		s.QueryErr = a.cantSearchReason()
 		return
 	}
@@ -1354,6 +1281,10 @@ func (a *Browser) SubmitContentSearch() {
 func (a *Browser) cantSearchReason() string {
 	s := &a.Search
 	switch {
+	case a.SystemPhotos.Active && a.SystemPhotos.Error != "":
+		return a.SystemPhotos.Error
+	case a.SystemAlbumLoading():
+		return "正在读取相簿，请稍候"
 	case s.LoadingModel:
 		return "模型正在加载中，请稍候"
 	case s.scanning:
@@ -1371,7 +1302,7 @@ func (a *Browser) cantSearchReason() string {
 		case ModelIndexPausedUser:
 			return "内容索引已暂停，请先继续建库"
 		case ModelIndexUnindexed:
-			return "当前目录尚未建立内容索引"
+			return "当前照片来源尚未建立内容索引"
 		case ModelIndexError:
 			return "内容索引中断，请先重试建库"
 		case ModelIndexCompleteWithFailed:
@@ -1405,13 +1336,17 @@ func (s *PhotoSearch) stopQuery() {
 }
 
 func (a *Browser) searchWithFilters(retry bool) {
+	a.runContentSearch(retry, false)
+}
+
+func (a *Browser) runContentSearch(retry, preserve bool) {
 	s := &a.Search
 	s.stopQuery()
 	if s.Offline {
 		s.Phase = SearchError
 		return
 	}
-	if a.Update == nil || s.scanning || s.LoadingModel || !s.HasModel() || s.Pressure == platform.MemoryCritical || a.Ctx.Err() != nil {
+	if a.Update == nil || s.scanning || s.LoadingModel || !s.HasModel() || s.Pressure == platform.MemoryCritical || a.SystemAlbumLoading() || a.Ctx.Err() != nil {
 		return
 	}
 	s.QueryErr, s.Done, s.Total = "", 0, 0
@@ -1421,13 +1356,15 @@ func (a *Browser) searchWithFilters(retry bool) {
 		s.Phase, s.Total = SearchReranking, len(req.Candidates)
 	} else {
 		for _, photo := range a.Photos {
-			if a.matches(photo) {
+			if !photo.IsVideo() && a.matches(photo) {
 				req.Eligible = append(req.Eligible, photo)
 			}
 		}
 		s.candidates = nil
 		s.Phase = SearchRecalling
-		a.setSearchResults(nil, false)
+		if !preserve {
+			a.setSearchResults(nil, false)
+		}
 	}
 	id, model := s.searchEpoch, s.model
 	ctx, cancel := context.WithCancel(a.Ctx)
@@ -1437,7 +1374,7 @@ func (a *Browser) searchWithFilters(retry bool) {
 		err := s.service.Search(ctx, model, req, func(change search.Update) {
 			a.Update(func() {
 				if s.searchEpoch == id {
-					a.applySearchUpdate(change, retry)
+					a.applySearchUpdate(change, retry, preserve)
 				}
 			})
 		})
@@ -1450,7 +1387,7 @@ func (a *Browser) searchWithFilters(retry bool) {
 			case errors.Is(err, server.ErrPhotoSourceUnavailable):
 				a.markSearchOffline()
 			case errors.Is(err, search.ErrIndexRequired):
-				s.Index = search.IndexStatus{Total: len(a.Photos)}
+				s.Index = search.IndexStatus{Total: s.Index.Total}
 				a.ClearContentSearch()
 			case err != nil:
 				s.QueryErr = err.Error()
@@ -1463,7 +1400,7 @@ func (a *Browser) searchWithFilters(retry bool) {
 	})
 }
 
-func (a *Browser) applySearchUpdate(change search.Update, retry bool) {
+func (a *Browser) applySearchUpdate(change search.Update, retry, preserve bool) {
 	s := &a.Search
 	s.Done, s.Total = change.Done, change.Total
 	switch change.Stage {
@@ -1477,7 +1414,7 @@ func (a *Browser) applySearchUpdate(change search.Update, retry bool) {
 			s.Phase = SearchReranking
 		}
 		if !retry {
-			a.setSearchResults(change.Photos, false)
+			a.setSearchResults(change.Photos, preserve)
 		}
 	case search.Ranked:
 		if a.Gallery.Drag != nil {
@@ -1555,5 +1492,5 @@ func (a *Browser) setSearchResults(photos []server.Photo, preserve bool) {
 }
 
 func (a *Browser) ContentResultsActive() bool {
-	return !a.SystemPhotos.Active && a.Search.Submitted != ""
+	return a.Search.Submitted != ""
 }

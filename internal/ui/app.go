@@ -45,6 +45,7 @@ func Run() error {
 			cancel()
 		})
 		app.StartPhotoSearch()
+		app.StartLocalWatch()
 		app.RestoreSource()
 		app.Jobs.Go(func() {
 			cutoff := time.Now().AddDate(0, 0, -server.CacheRetentionDays)
@@ -55,6 +56,7 @@ func Run() error {
 	})
 	err = mygo.App.Run()
 	cancel()
+	app.CloseLocalWatch()
 	app.Jobs.Wait()
 	app.ClosePhotoSearch()
 	return err

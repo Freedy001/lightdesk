@@ -61,6 +61,7 @@ type IndexStatus struct {
 
 type IndexOptions struct {
 	Enable, Retry, Inspect bool
+	Manual                 bool
 }
 
 // VersionCacheStats summarizes retained historical vector caches for inactive model versions.
@@ -77,6 +78,10 @@ type storedPhoto struct {
 }
 
 func (s *Service) openIndex(ctx context.Context) (*sql.DB, error) {
+	if err := take(ctx, s.indexOpenLane); err != nil {
+		return nil, err
+	}
+	defer give(s.indexOpenLane)
 	cache := s.lib.CacheDir()
 	if cache == "" {
 		return nil, errors.New("无法访问照片缓存目录")
@@ -151,13 +156,14 @@ ALTER TABLE photo_vectors_v2 RENAME TO photo_vectors;
 	return tx.Commit()
 }
 
-// SyncIndex reconciles the latest directory scan and commits completed photos in batches.
+// SyncIndex reconciles the current source and commits completed photos in batches.
 func (s *Service) SyncIndex(ctx context.Context, model Backend, options IndexOptions, report func(IndexStatus)) error {
-	if err := take(ctx, s.indexLane); err != nil {
-		return err
-	}
-	defer give(s.indexLane)
 	scope, photos := s.lib.SearchSnapshot()
+	return s.SyncIndexSnapshot(ctx, model, scope, photos, options, report)
+}
+
+// SyncIndexSnapshot indexes the captured source even when the browser opens another one.
+func (s *Service) SyncIndexSnapshot(ctx context.Context, model Backend, scope server.PhotoSource, photos []server.Photo, options IndexOptions, report func(IndexStatus)) error {
 	if !scope.Available() {
 		return server.ErrPhotoSourceUnavailable
 	}
@@ -166,12 +172,37 @@ func (s *Service) SyncIndex(ctx context.Context, model Backend, options IndexOpt
 		return err
 	}
 	defer db.Close()
+	version := model.IndexVersion()
+	select {
+	case s.indexLane <- struct{}{}:
+	default:
+		// Reading another directory's progress need not wait for the active build.
+		if !options.Enable {
+			status, _, _, err := readIndexState(ctx, db, scope, photos, version)
+			if err != nil {
+				return err
+			}
+			report(status)
+			if options.Inspect || !status.Enabled {
+				return nil
+			}
+		}
+		if err := take(ctx, s.indexLane); err != nil {
+			return err
+		}
+	}
+	defer give(s.indexLane)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !scope.Available() {
+		return server.ErrPhotoSourceUnavailable
+	}
 	if options.Enable {
 		if _, err := db.ExecContext(ctx, "INSERT OR IGNORE INTO search_sources VALUES (?)", scope.ID); err != nil {
 			return err
 		}
 	}
-	version := model.IndexVersion()
 	if options.Retry {
 		if _, err := db.ExecContext(ctx, "DELETE FROM photo_vectors WHERE source=? AND version=? AND failure<>''", scope.ID, version); err != nil {
 			return err
@@ -199,12 +230,16 @@ func (s *Service) SyncIndex(ctx context.Context, model Backend, options IndexOpt
 		}
 	}
 
+	if runtime, ok := model.(*Runtime); ok && options.Manual && len(pending) > 0 {
+		finish := runtime.beginManualIndex(ctx)
+		defer finish()
+	}
 	batch := make([]storedPhoto, 0, indexBatch)
 	for _, photo := range pending {
 		if err := s.waitForSearch(ctx); err != nil {
 			return err
 		}
-		row, err := s.encodePhoto(ctx, scope, photo, model)
+		row, err := s.encodePhoto(ctx, scope, photo, model, options.Manual)
 		if err != nil {
 			return err
 		}
@@ -376,7 +411,7 @@ func readIndexState(ctx context.Context, db *sql.DB, scope server.PhotoSource, p
 	}
 	byPath := make(map[string]server.Photo, len(photos))
 	for _, photo := range photos {
-		byPath[photo.RelativePath()] = photo
+		byPath[photo.SearchKey()] = photo
 	}
 	valid := make(map[string]bool, len(photos))
 	missing := make(map[string]bool)
@@ -408,7 +443,7 @@ func readIndexState(ctx context.Context, db *sql.DB, scope server.PhotoSource, p
 	}
 	var pending []server.Photo
 	for _, photo := range photos {
-		if !valid[photo.RelativePath()] {
+		if !valid[photo.SearchKey()] {
 			pending = append(pending, photo)
 		}
 	}
@@ -433,8 +468,8 @@ func deleteMissing(ctx context.Context, db *sql.DB, source string, paths []strin
 	return tx.Commit()
 }
 
-func (s *Service) encodePhoto(ctx context.Context, scope server.PhotoSource, photo server.Photo, model Backend) (storedPhoto, error) {
-	input, err := s.lib.SearchJPEG(ctx, scope, photo, backendEmbedSide(model))
+func (s *Service) encodePhoto(ctx context.Context, scope server.PhotoSource, photo server.Photo, model Backend, manual bool) (storedPhoto, error) {
+	input, err := s.lib.IndexJPEG(ctx, scope, photo, backendEmbedSide(model))
 	if ctx.Err() != nil {
 		return storedPhoto{}, ctx.Err()
 	}
@@ -442,7 +477,7 @@ func (s *Service) encodePhoto(ctx context.Context, scope server.PhotoSource, pho
 		if !scope.Available() {
 			return storedPhoto{}, server.ErrPhotoSourceUnavailable
 		}
-		if s.lib.ValidateSearchPhoto(scope, photo) != nil {
+		if scope.ValidateIndexPhoto(photo) != nil {
 			return storedPhoto{}, nil
 		}
 		return storedPhoto{photo: photo, failure: err.Error()}, nil
@@ -450,7 +485,12 @@ func (s *Service) encodePhoto(ctx context.Context, scope server.PhotoSource, pho
 	if err := s.waitForSearch(ctx); err != nil {
 		return storedPhoto{}, err
 	}
-	values, err := model.Embed(ctx, "", input)
+	var values []float32
+	if runtime, ok := model.(*Runtime); ok && manual {
+		values, err = runtime.embedding(ctx, "", input, true)
+	} else {
+		values, err = model.Embed(ctx, "", input)
+	}
 	if err != nil {
 		return storedPhoto{}, err
 	}
@@ -480,7 +520,7 @@ func (s *Service) commitPhotos(ctx context.Context, db *sql.DB, scope server.Pho
 	defer tx.Rollback()
 	for _, row := range batch {
 		photo := row.photo
-		if s.lib.ValidateSearchPhoto(scope, photo) != nil {
+		if scope.ValidateIndexPhoto(photo) != nil {
 			continue
 		}
 		var vector any
@@ -489,7 +529,7 @@ func (s *Service) commitPhotos(ctx context.Context, db *sql.DB, scope server.Pho
 		}
 		_, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO photo_vectors
 			(source,version,path,size,modified,vector,failure) VALUES (?,?,?,?,?,?,?)`,
-			scope.ID, version, photo.RelativePath(), photo.Size, photo.Modified, vector, row.failure)
+			scope.ID, version, photo.SearchKey(), photo.Size, photo.Modified, vector, row.failure)
 		if err != nil {
 			return err
 		}
@@ -533,7 +573,7 @@ func compareCandidates(a, b candidate) int {
 	if order := cmp.Compare(b.score, a.score); order != 0 {
 		return order
 	}
-	return cmp.Compare(a.photo.RelativePath(), b.photo.RelativePath())
+	return cmp.Compare(a.photo.SearchKey(), b.photo.SearchKey())
 }
 
 type candidateHeap []candidate
@@ -565,7 +605,7 @@ func (s *Service) recall(ctx context.Context, scope server.PhotoSource, version 
 	byPath := make(map[string]server.Photo, len(photos))
 	paths := make([]string, 0, len(photos))
 	for _, photo := range photos {
-		path := photo.RelativePath()
+		path := photo.SearchKey()
 		if _, exists := byPath[path]; !exists {
 			paths = append(paths, path)
 		}
@@ -599,7 +639,7 @@ func (s *Service) recall(ctx context.Context, scope server.PhotoSource, version 
 			out = append(out, hit.photo)
 		}
 	}
-	if !scope.Available() {
+	if !s.lib.SearchSourceAvailable(scope) {
 		return nil, server.ErrPhotoSourceUnavailable
 	}
 	return out, ctx.Err()

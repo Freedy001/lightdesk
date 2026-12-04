@@ -29,11 +29,7 @@ func unifiedGlassBar(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palet
 			FormatSegments(a, c, t, p, compact)
 			ui.Box(c).Size(1, 14).Shrink(0).Background(p.HairlineStrong)
 
-			if a.SystemPhotos.Active {
-				ui.Box(c).Grow(1)
-			} else {
-				contentSearch(a, c, t, p, compact)
-			}
+			contentSearch(a, c, t, p, compact)
 
 			ui.Box(c).Size(1, 14).Shrink(0).Background(p.HairlineStrong)
 
@@ -50,13 +46,13 @@ func unifiedGlassBar(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palet
 }
 
 func contentSearch(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, compact bool) {
-	placeholder := "按画面描述搜索，如雪山日出、徒步剪影"
-	if !a.Search.HasModel() {
-		placeholder = "在左下角设置模型后按画面搜索…"
-	}
 	minWidth := float32(70)
 	if compact {
 		minWidth = 48
+	}
+	placeholder := "按画面描述搜索，如雪山日出、徒步剪影"
+	if !a.Search.HasModel() {
+		placeholder = "在左下角设置模型后按画面搜索…"
 	}
 	ui.SearchField(c.Key("content"), &a.Search.Draft).Bind(&a.Search.Field).
 		Placeholder(placeholder).Label("描述照片").

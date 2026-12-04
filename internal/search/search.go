@@ -54,15 +54,20 @@ func backendRerankSide(model Backend) int {
 }
 
 type Service struct {
-	lib       *server.Library
-	indexLane chan struct{}
-	mu        sync.Mutex
-	searches  int
-	idle      chan struct{}
+	lib           *server.Library
+	indexLane     chan struct{}
+	indexOpenLane chan struct{}
+	mu            sync.Mutex
+	searches      int
+	idle          chan struct{}
 }
 
 func New(lib *server.Library) *Service {
-	return &Service{lib: lib, indexLane: make(chan struct{}, 1)}
+	return &Service{
+		lib:           lib,
+		indexLane:     make(chan struct{}, 1),
+		indexOpenLane: make(chan struct{}, 1),
+	}
 }
 
 type Request struct {
@@ -103,7 +108,7 @@ func (s *Service) Search(ctx context.Context, model Backend, req Request, emit f
 	if err != nil {
 		return err
 	}
-	if !req.Source.Available() || s.lib.PhotoSource() != req.Source {
+	if !s.lib.SearchSourceAvailable(req.Source) {
 		return server.ErrPhotoSourceUnavailable
 	}
 	s.startSearch()
@@ -154,7 +159,7 @@ func (s *Service) rerank(ctx context.Context, model Backend, scope server.PhotoS
 		for _, photo := range batch {
 			pixels, err := s.lib.SearchJPEG(ctx, scope, photo, side)
 			if err != nil {
-				if !scope.Available() {
+				if !s.lib.SearchSourceAvailable(scope) {
 					return nil, server.ErrPhotoSourceUnavailable
 				}
 				return nil, err
@@ -176,7 +181,7 @@ func (s *Service) rerank(ctx context.Context, model Backend, scope server.PhotoS
 		}
 		emit(Update{Stage: Scoring, Done: len(scored), Total: len(candidates)})
 	}
-	if !scope.Available() {
+	if !s.lib.SearchSourceAvailable(scope) {
 		return nil, server.ErrPhotoSourceUnavailable
 	}
 	if err := ctx.Err(); err != nil {

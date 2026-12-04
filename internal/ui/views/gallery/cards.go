@@ -22,17 +22,6 @@ const (
 	metadataSidePadding = 3
 )
 
-func folderMenuLabel(root, dir string) string {
-	if dir == root {
-		return filepath.Base(root) + "（根目录）"
-	}
-	rel, err := filepath.Rel(root, dir)
-	if err != nil || rel == "." {
-		return filepath.Base(dir)
-	}
-	return rel
-}
-
 func shimmerGradient(base, hi ui.Color, phase float32) ui.LinearGradient {
 	center := -0.35 + phase*1.70
 	left := max(float32(0), min(float32(1), center-0.28))
@@ -122,6 +111,26 @@ func photoCard(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, po
 			a.Preview.Dir = 0
 			a.OpenPreview(i, pos)
 		}
+		m.Separator()
+		if m.Item(copyLabel).Shortcut(ui.Cmd, ui.KeyC).Disabled(n == 0 || photo.AssetID != "" && (a.Task != "" || a.Picking)).Chosen() {
+			a.CopySelectionToClipboard(c)
+		}
+		if photo.AssetID == "" {
+			pasteLabel := "粘贴"
+			if folder := a.ActiveFolder(); folder != "" {
+				pasteLabel = "粘贴到 " + filepath.Base(folder)
+			}
+			if m.Item(pasteLabel).Shortcut(ui.Cmd, ui.KeyV).Disabled(!a.CanImportToFolder()).Chosen() {
+				a.PasteFromClipboard(c)
+			}
+		}
+		copyDisabled := n == 0 || !a.CanQueueCopy()
+		if m.Item("复制到目标文件夹…").Disabled(copyDisabled).Chosen() {
+			a.CopySelected(false)
+		}
+		if m.Item("复制到目标文件夹（按拍摄日期建子文件夹）…").Disabled(copyDisabled).Chosen() {
+			a.CopySelected(true)
+		}
 		if photo.AssetID != "" {
 			if item, ready := a.Thumbnails.Lookup(photo.ID); ready && item.Bitmap == nil {
 				if m.Item("重试缩略图").Chosen() {
@@ -129,39 +138,6 @@ func photoCard(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, po
 				}
 			}
 			return
-		}
-		m.Separator()
-		if m.Item(copyLabel).Shortcut(ui.Cmd, ui.KeyC).Disabled(n == 0).Chosen() {
-			a.CopySelectionToClipboard(c)
-		}
-		pasteLabel := "粘贴"
-		if folder := a.ActiveFolder(); folder != "" {
-			pasteLabel = "粘贴到 " + filepath.Base(folder)
-		}
-		if m.Item(pasteLabel).Shortcut(ui.Cmd, ui.KeyV).Disabled(!a.CanImportToFolder()).Chosen() {
-			a.PasteFromClipboard(c)
-		}
-		if folders := a.Folders.AllFolders(a.Root); len(folders) > 0 && n > 0 {
-			busy := a.Task != "" || a.Picking
-			m.Submenu("移动到文件夹", func(sub *ui.Menu) {
-				for _, dir := range folders {
-					label := folderMenuLabel(a.Root, dir)
-					if sub.Item(label).Disabled(busy || dir == a.ActiveFolder()).Chosen() {
-						a.MoveSelectedToFolder(dir)
-					}
-				}
-			}).Disabled(busy)
-			m.Submenu("复制到文件夹", func(sub *ui.Menu) {
-				for _, dir := range folders {
-					label := folderMenuLabel(a.Root, dir)
-					if sub.Item(label).Disabled(busy).Chosen() {
-						a.CopySelectedToFolder(dir)
-					}
-				}
-			}).Disabled(busy)
-		}
-		if m.Item("复制到目标文件夹…").Disabled(n == 0 || !a.CanQueueCopy()).Chosen() {
-			a.CopySelected()
 		}
 		m.Separator()
 		if m.Item(deleteLabel).Danger().Shortcut(ui.Cmd, ui.KeyBackspace).Disabled(n == 0 || a.Task != "" || a.Picking).Chosen() {

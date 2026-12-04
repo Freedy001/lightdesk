@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	"lightdesk/internal/search"
 	"lightdesk/internal/server"
 	"lightdesk/internal/server/platform"
 )
@@ -19,10 +20,11 @@ type SystemPhotosState struct {
 	Albums          []platform.SystemAlbum
 	Album           string
 
-	ctx        context.Context
-	cancel     context.CancelFunc
-	loadCancel context.CancelFunc
-	requested  string
+	ctx          context.Context
+	cancel       context.CancelFunc
+	loadCancel   context.CancelFunc
+	requested    string
+	libraryDirty bool
 }
 
 func (a *Browser) OpenSystemPhotos() {
@@ -35,9 +37,7 @@ func (a *Browser) OpenSystemPhotos() {
 		}
 		return
 	}
-	a.suspendSearchForScan()
-	a.ClearContentSearch()
-	a.Search.IndexPopoverOpen = false
+	a.resetSystemSearch()
 	a.SidebarTab = DatesTab
 	a.Kind = AllPhotos
 	a.Status = ""
@@ -52,6 +52,7 @@ func (a *Browser) RetrySystemPhotos() {
 }
 
 func (a *Browser) startSystemPhotos(album string) {
+	a.stopLocalWatch()
 	s := &a.SystemPhotos
 	if s.cancel != nil {
 		s.cancel()
@@ -89,7 +90,7 @@ func (a *Browser) startSystemPhotos(album string) {
 				if previous != "" {
 					a.systemPhotosFailed(previous)
 				} else {
-					a.reloadSystemPhotos()
+					a.reloadSystemPhotos(true)
 				}
 			})
 
@@ -126,6 +127,10 @@ func (a *Browser) systemPhotosFailed(message string) {
 		s.loadCancel = nil
 	}
 	s.Loading, s.Error, s.Album, s.Albums = false, message, "", nil
+	if a.Search.source.IsSystemPhotos() {
+		a.Search.photoIndexState.stop()
+	}
+	a.resetSystemSearch()
 	a.SetLibrary(server.Result{})
 }
 
@@ -135,6 +140,7 @@ func (a *Browser) leaveSystemPhotos() {
 		return
 	}
 	s.cancel()
+	a.resetSystemSearch()
 	*s = SystemPhotosState{}
 	a.SetLibrary(server.Result{})
 }
@@ -147,7 +153,7 @@ func (a *Browser) OpenSystemAlbum(id string) {
 	s.requested = id
 	a.ClosePreview()
 	a.SuspendSystemThumbnails()
-	a.reloadSystemPhotos()
+	a.reloadSystemPhotos(false)
 }
 
 func (a *Browser) SystemAlbumLoading() bool {
@@ -164,7 +170,7 @@ func (a *Browser) SystemAlbumTitle() string {
 	return SystemPhotosName
 }
 
-func (a *Browser) reloadSystemPhotos() {
+func (a *Browser) reloadSystemPhotos(libraryChanged bool) {
 	s := &a.SystemPhotos
 	if s.loadCancel != nil {
 		s.loadCancel()
@@ -172,19 +178,19 @@ func (a *Browser) reloadSystemPhotos() {
 	ctx, cancel := context.WithCancel(s.ctx)
 	s.loadCancel = cancel
 	s.Loading, s.Error = true, ""
-	album := s.requested
+	s.libraryDirty = s.libraryDirty || libraryChanged
+	album, includeLibrary := s.requested, s.libraryDirty
 	a.Jobs.Go(func() {
-		snapshot, err := platform.ReadSystemPhotos(ctx, album)
-		var media []server.Photo
+		snapshot, err := platform.ReadSystemPhotos(ctx, album, includeLibrary)
+		var media, library []server.Photo
 		if err == nil {
-			media = make([]server.Photo, 0, len(snapshot.Assets))
-			for _, asset := range snapshot.Assets {
-				if ctx.Err() != nil {
-					return
-				}
-				media = append(media, systemPhoto(asset))
-			}
+			media = systemMedia(ctx, snapshot.Assets)
 			slices.SortFunc(media, server.ComparePhotos)
+			if snapshot.Album == "" {
+				library = media
+			} else if snapshot.LibraryAssets != nil {
+				library = systemMedia(ctx, snapshot.LibraryAssets)
+			}
 		}
 		a.Update(func() {
 			if ctx.Err() != nil {
@@ -196,9 +202,57 @@ func (a *Browser) reloadSystemPhotos() {
 				a.systemPhotosFailed(err.Error())
 				return
 			}
-			a.applySystemPhotos(snapshot, media)
+			s.libraryDirty = false
+			refreshIndex := library != nil && a.setSystemSearchPhotos(library, snapshot.Complete)
+			changed := a.applySystemPhotos(snapshot, media)
+			if refreshIndex {
+				a.refreshSearchIndex(search.IndexOptions{})
+				a.refreshSearchCacheInfo()
+			}
+			if (changed || refreshIndex) && a.ContentResultsActive() {
+				a.searchWithFilters(false)
+			}
 		})
 	})
+}
+
+func systemMedia(ctx context.Context, assets []platform.SystemPhoto) []server.Photo {
+	media := make([]server.Photo, 0, len(assets))
+	for _, asset := range assets {
+		if ctx.Err() != nil {
+			return nil
+		}
+		media = append(media, systemPhoto(asset))
+	}
+	return media
+}
+
+func (a *Browser) resetSystemSearch() {
+	a.suspendSearchForScan()
+	a.ClearContentSearch()
+	s := &a.Search
+	s.setIndexSource(server.PhotoSource{})
+	s.IndexPopoverOpen = false
+	s.cacheEpoch++
+	s.OldCache = search.VersionCacheStats{}
+	if a.Lib != nil {
+		a.Lib.ClearSystemSearchPhotos()
+	}
+}
+
+func (a *Browser) setSystemSearchPhotos(photos []server.Photo, complete bool) bool {
+	if a.Lib == nil {
+		return false
+	}
+	s := &a.Search
+	scope := a.Lib.SetSystemSearchPhotos(photos, complete)
+	if scope == s.source && !s.Offline && !s.scanning {
+		return false
+	}
+	s.stopQuery()
+	s.setIndexSource(scope)
+	s.Offline, s.scanning = false, false
+	return true
 }
 
 func systemPhoto(asset platform.SystemPhoto) server.Photo {
@@ -224,13 +278,13 @@ func systemPhoto(asset platform.SystemPhoto) server.Photo {
 	}
 }
 
-func (a *Browser) applySystemPhotos(snapshot platform.SystemPhotosSnapshot, media []server.Photo) {
+func (a *Browser) applySystemPhotos(snapshot platform.SystemPhotosSnapshot, media []server.Photo) bool {
 	s := &a.SystemPhotos
 	s.Loading, s.Albums = false, snapshot.Albums
 	sameAlbum := snapshot.Album == s.Album
 	s.Album, s.requested = snapshot.Album, snapshot.Album
 	if sameAlbum && slices.Equal(a.Photos, media) {
-		return
+		return false
 	}
 
 	selected := make(map[string]uint64, len(a.Selected))
@@ -277,4 +331,5 @@ func (a *Browser) applySystemPhotos(snapshot platform.SystemPhotosSnapshot, medi
 			a.Preview.Photo, a.Preview.At = previewIdx, pos
 		}
 	}
+	return true
 }

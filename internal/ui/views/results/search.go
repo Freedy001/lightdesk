@@ -14,7 +14,7 @@ import (
 )
 
 type (
-	settingsTabLineMatch    struct{}
+	settingsTabPillMatch    struct{}
 	settingsMirrorPillMatch struct{}
 	settingsTargetPillMatch struct{}
 )
@@ -29,6 +29,7 @@ type sheetStyle struct {
 
 	surface      ui.Color
 	surfaceMuted ui.Color
+	sidebarBg    ui.Color
 	canvas       ui.Color
 	hoverBg      ui.Color
 
@@ -54,10 +55,12 @@ func newSheetStyle(t *ui.Theme, p theme.Palette) sheetStyle {
 	scrollThumb := ui.RGBA(24, 24, 27, 0.22)
 	scrollHover := ui.RGBA(24, 24, 27, 0.38)
 	scrollActive := ui.RGBA(24, 24, 27, 0.54)
+	sidebarBg := ui.RGBA(15, 23, 42, 0.038)
 	if p.Dark {
 		scrollThumb = ui.RGBA(255, 255, 255, 0.24)
 		scrollHover = ui.RGBA(255, 255, 255, 0.40)
 		scrollActive = ui.RGBA(255, 255, 255, 0.56)
+		sidebarBg = ui.RGBA(0, 0, 0, 0.22)
 	}
 	return sheetStyle{
 		textPrimary:       t.Text,
@@ -68,6 +71,7 @@ func newSheetStyle(t *ui.Theme, p theme.Palette) sheetStyle {
 		borderStrong:      p.HairlineStrong,
 		surface:           t.Surface,
 		surfaceMuted:      p.SurfaceMuted,
+		sidebarBg:         sidebarBg,
 		canvas:            p.Canvas,
 		hoverBg:           p.SurfaceHover,
 		cobalt:            p.Cobalt,
@@ -87,23 +91,65 @@ func newSheetStyle(t *ui.Theme, p theme.Palette) sheetStyle {
 	}
 }
 
+type settingsTabItem struct {
+	id         int
+	label      string
+	subtitle   string
+	icon       *ui.SVG
+	badgeColor ui.Color
+}
+
+func settingsTabItems(st sheetStyle) []settingsTabItem {
+	return []settingsTabItem{
+		{
+			id:         state.SearchTabLocal,
+			label:      "本地模型",
+			subtitle:   "配置本地多模态召回与精排模型、在线下载及硬件加速",
+			icon:       icons.Sparkles,
+			badgeColor: st.cobalt,
+		},
+		{
+			id:         state.SearchTabRemote,
+			label:      "外部服务",
+			subtitle:   "连接本机 Ollama 或兼容 OpenAI / Rerank 的外部推理服务",
+			icon:       icons.Globe,
+			badgeColor: st.violet,
+		},
+		{
+			id:         state.SearchTabEnv,
+			label:      "环境",
+			subtitle:   "查看 ExifTool 元数据引擎与本地推理运行时状态",
+			icon:       icons.Settings,
+			badgeColor: ui.Hex("#6E6E73"),
+		},
+	}
+}
+
 func SearchDialog(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette) {
 	s := &a.Search
 	st := newSheetStyle(t, p)
+	items := settingsTabItems(st)
 
 	winW, winH := c.Size()
-	dlgW := float32(708)
+	dlgW := float32(840)
 	if winW > 0 && winW-48 < dlgW {
-		dlgW = max(480, winW-48)
+		dlgW = max(600, winW-48)
 	}
-	bodyH := float32(452)
+	sideW := float32(192)
+	if dlgW < 760 {
+		sideW = 168
+	}
+	dlgH := float32(680)
 	if winH > 0 {
-		bodyH = max(240, min(460, winH-150))
+		dlgH = max(360, min(680, winH-48))
 	}
 
+	const scrollRightMargin = float32(8)
 	const gutter = float32(14)
-	glassDialogPadded(c, &s.DetailsOpen, dlgW, 20, 24-gutter, 18, 24, "设置", p, a.DismissSearchSettings, func() {
-		sheet := ui.Column(c.Key("settings-sheet")).FillWidth().Gap(14)
+	const contentPadLeft = float32(22)
+
+	glassDialogPadded(c, &s.DetailsOpen, dlgW, 0, 0, 0, 0, "设置", p, a.DismissSearchSettings, func() {
+		sheet := ui.Row(c.Key("settings-sheet")).FillWidth().Height(dlgH)
 		lastTab := ui.Local(sheet, "last-tab", func() int { return s.DialogTab })
 		tabDir := ui.Local(sheet, "tab-dir", func() float32 { return 1 })
 		scrollState := ui.Local(sheet, "scroll-state", func() ui.ScrollState { return ui.ScrollState{} })
@@ -118,83 +164,98 @@ func SearchDialog(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette)
 		}
 		dir := *tabDir
 
+		activeItem := items[0]
+		for _, item := range items {
+			if item.id == s.DialogTab {
+				activeItem = item
+				break
+			}
+		}
+
 		sheet.Children(func() {
-			// Sheet Header: Title + Underline Tabs
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(14).Padding(0, gutter, 2, 0).Children(func() {
-				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+			// Left macOS-style Settings Sidebar
+			ui.Column(c.Key("settings-sidebar")).Width(sideW).Shrink(0).FillHeight().
+				Background(st.sidebarBg).Children(func() {
+				ui.Column(c).FillWidth().Padding(20, 16, 14, 16).Children(func() {
 					ui.Text(c, "设置").FontSize(16.5).FontWeight(650).TextColor(st.textPrimary).SingleLine()
-					ui.Text(c, "配置本地内容搜索模型，照片原件始终只读").
-						FontSize(12).TextColor(st.textMuted).SingleLine().TruncateMiddle()
 				})
 
-				sheetUnderlineTabs(a, c, st)
+				ui.Column(c).FillWidth().Grow(1).MinHeight(0).Padding(0, 10, 16, 10).Children(func() {
+					settingsSidebarTabs(a, c, st, items)
+				})
 			})
 
-			ui.Box(c).FillWidth().Height(1).Margin(0, gutter, 0, 0).Background(st.divider)
+			// Vertical Hairline Divider
+			ui.Box(c).Width(1).FillHeight().Shrink(0).Background(st.divider)
 
-			// Scrollable Body: fixed stage height keeps header tabs anchored under the pointer
-			// while tab panes glide horizontally with an asymmetric fast exit and crisp spring enter.
-			const enterDist = float32(26)
-			const exitDist = float32(18)
-			tabPageMotion := ui.ElementTransition{
-				Animation:    &theme.TabSpring,
-				ExitDuration: 120 * time.Millisecond,
-				ExitEase:     ui.EaseOut,
-				Enter:        &ui.Motion{X: enterDist * dir},
-				Exit:         &ui.Motion{X: -exitDist * dir},
-			}
-			ui.Scroll(c.Key("settings-scroll")).FillWidth().Height(bodyH).Shrink(1).
-				TrackScroll(scrollState).
-				ScrollbarInsets(2, 0, 2, 0).
-				ScrollbarStyle(ui.ScrollbarStyle{
-					TrackWidth: 10,
-					ThumbWidth: 5,
-					MinLength:  28,
-					Thumb:      st.scrollThumb,
-					Hover:      st.scrollThumbHover,
-					Active:     st.scrollThumbActive,
-				}).
-				Children(func() {
-					ui.Box(c.Key("settings-tab-stage")).FillWidth().ClipX().
-						ChildExit(ui.Motion{X: -exitDist * dir}).
+			// Right Detail Pane: Active Section Header + Scrollable Content
+			ui.Column(c.Key("settings-detail")).Grow(1).MinWidth(0).FillHeight().Children(func() {
+				ui.Column(c).FillWidth().Padding(18, contentPadLeft, 13, contentPadLeft).Gap(2).Children(func() {
+					ui.Text(c, activeItem.label).FontSize(16).FontWeight(650).TextColor(st.textPrimary).SingleLine()
+					ui.Text(c, activeItem.subtitle).FontSize(12).TextColor(st.textMuted).SingleLine().TruncateMiddle()
+				})
+
+				ui.Box(c).FillWidth().Height(1).Background(st.divider)
+
+				// Scrollable Body: tab panes glide vertically in sync with the left sidebar.
+				const enterDist = float32(18)
+				const exitDist = float32(12)
+				tabPageMotion := ui.ElementTransition{
+					Animation:    &theme.TabSpring,
+					ExitDuration: 120 * time.Millisecond,
+					ExitEase:     ui.EaseOut,
+					Enter:        &ui.Motion{Y: enterDist * dir},
+					Exit:         &ui.Motion{Y: -exitDist * dir},
+				}
+				ui.Box(c).FillWidth().Grow(1).MinHeight(0).Padding(0, scrollRightMargin, 0, 0).Children(func() {
+					ui.Scroll(c.Key("settings-scroll")).Fill().
+						TrackScroll(scrollState).
+						ScrollbarInsets(4, 0, 4, 0).
+						ScrollbarStyle(ui.ScrollbarStyle{
+							TrackWidth: 10,
+							ThumbWidth: 5,
+							MinLength:  28,
+							Thumb:      st.scrollThumb,
+							Hover:      st.scrollThumbHover,
+							Active:     st.scrollThumbActive,
+						}).
 						Children(func() {
-							ui.Column(c.Key(s.DialogTab)).FillWidth().Gap(16).Padding(2, gutter, 4, 0).
-								Transition(tabPageMotion).
+							ui.Box(c.Key("settings-tab-stage")).FillWidth().ClipY().
+								ChildExit(ui.Motion{Y: -exitDist * dir}).
 								Children(func() {
-									switch s.DialogTab {
-									case state.SearchTabRemote:
-										remoteServiceTab(a, c, st)
-									case state.SearchTabEnv:
-										environmentTab(a, c, st)
-									default:
-										localModelTab(a, c, st)
-									}
+									ui.Column(c.Key(s.DialogTab)).FillWidth().Gap(16).
+										Padding(16, gutter, 18, contentPadLeft).
+										Transition(tabPageMotion).
+										Children(func() {
+											switch s.DialogTab {
+											case state.SearchTabRemote:
+												remoteServiceTab(a, c, st)
+											case state.SearchTabEnv:
+												environmentTab(a, c, st)
+											default:
+												localModelTab(a, c, st)
+											}
+										})
 								})
 						})
 				})
 
-			if s.ModelErr != "" {
-				ui.Row(c.Key("model-err")).FillWidth().Margin(0, gutter, 0, 0).Padding(8, 12).Radius(9).Background(st.dangerSoft).
-					Transition(theme.PillMotion).Children(func() {
-					ui.Text(c, s.ModelErr).FontSize(11.5).FontWeight(550).TextColor(st.danger)
-				})
-			}
+				if s.ModelErr != "" {
+					ui.Row(c.Key("model-err")).FillWidth().Margin(0, contentPadLeft, 16, contentPadLeft).
+						Padding(8, 12).Radius(9).Background(st.dangerSoft).
+						Transition(theme.PillMotion).Children(func() {
+						ui.Text(c, s.ModelErr).FontSize(11.5).FontWeight(550).TextColor(st.danger)
+					})
+				}
+			})
 		})
 	})
 }
 
-func sheetUnderlineTabs(a *state.Browser, c *ui.Context, st sheetStyle) {
+func settingsSidebarTabs(a *state.Browser, c *ui.Context, st sheetStyle, items []settingsTabItem) {
 	s := &a.Search
-	items := []struct {
-		id    int
-		label string
-	}{
-		{state.SearchTabLocal, "本地模型"},
-		{state.SearchTabRemote, "外部服务"},
-		{state.SearchTabEnv, "环境"},
-	}
 	tabs := ui.TabsBase(c, &s.DialogTab, len(items))
-	tabs.List.AlignItems(ui.Center).Gap(16).Shrink(0).Label("设置分类").
+	tabs.List.Column().FillWidth().FocusGroup(ui.Vertical).Gap(3).Label("设置分类").
 		OnChange(func() {
 			if s.RemoteDirty() {
 				a.ApplyRemoteSettings()
@@ -204,27 +265,40 @@ func sheetUnderlineTabs(a *state.Browser, c *ui.Context, st sheetStyle) {
 		}).Children(func() {
 		for i, item := range items {
 			active := s.DialogTab == item.id
-			tab := tabs.Tab(i).Padding(4, 2, 7, 2).AlignItems(ui.Center).
+			tab := tabs.Tab(i).FillWidth().Padding(6.5, 9).Radius(8).
+				AlignItems(ui.Center).Gap(9).
 				Cursor(ui.CursorPointer).Label(item.label).FocusRing(false)
-			col := st.textMuted
-			weight := 450
+			bg := ui.Transparent
+			if !active && tab.Hovered() {
+				bg = st.hoverBg
+			}
+			tab.Background(bg).Transition(theme.ColorEase)
+
+			textCol := st.textSecondary
+			weight := 500
+			badgeBg := item.badgeColor
 			if active {
-				col = st.textPrimary
-				weight = 650
+				textCol = ui.Hex("#FFFFFF")
+				weight = 600
+				badgeBg = ui.RGBA(255, 255, 255, 0.22)
 			} else if tab.Hovered() {
-				col = st.textPrimary
+				textCol = st.textPrimary
 			}
 			tab.Children(func() {
-				txt := ui.Text(c, item.label).FontSize(12.5).FontWeight(weight).SingleLine()
-				txt.TextColor(txt.AnimateColor("col", col, theme.TextColorEase))
 				if active {
-					ui.Box(c.Key("tab-underline")).Absolute().Left(0).Right(0).Bottom(0).
-						Height(2).Radius(1).Background(st.cobalt).PassThrough().
+					ui.Box(c.Key("tab-active-pill")).Absolute().Fill().Radius(8).
+						Background(st.cobalt).ZIndex(-1).PassThrough().
 						Transition(ui.ElementTransition{
-							Match:     settingsTabLineMatch{},
+							Match:     settingsTabPillMatch{},
 							Animation: &theme.TabSpring,
 						})
 				}
+				badge := ui.Box(c).Size(22, 22).Radius(6).Center().Shrink(0)
+				badge.Background(badge.AnimateColor("badge", badgeBg, theme.TextColorEase)).Children(func() {
+					ui.Icon(c, item.icon).FontSize(12.5).TextColor(ui.Hex("#FFFFFF"))
+				})
+				txt := ui.Text(c, item.label).FontSize(13).FontWeight(weight).Grow(1).MinWidth(0).SingleLine()
+				txt.TextColor(txt.AnimateColor("col", textCol, theme.TextColorEase))
 			})
 		}
 	})

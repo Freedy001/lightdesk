@@ -7,6 +7,8 @@ const (
 	TopBarHeight                   = 68
 	galleryTopWithWarn             = 110
 	GalleryBottomInset             = 56
+	GalleryScrollbarRightInset     = 2
+	GalleryScrollbarTrackWidth     = 11
 	GalleryMetadataVerticalPadding = 2
 )
 
@@ -32,7 +34,9 @@ func (a *Browser) GridLayout(width, topInset float32) Layout {
 	if a.Gallery.CompactSquares {
 		gap, sidePad = 3, 8
 	}
-	avail := max(width-sidePad*2, 1)
+	// Keep the rightmost tile clear of the scrollbar's full hit area.
+	rightPad := max(sidePad, GalleryScrollbarRightInset+GalleryScrollbarTrackWidth+3)
+	avail := max(width-sidePad-rightPad, 1)
 	cols := max(1, int((float64(avail)+float64(gap))/(a.TileWidth+float64(gap))))
 	w := (avail - gap*float32(cols-1)) / float32(cols)
 	h := float32(a.TileWidth*0.67 + 32 + 2*GalleryMetadataVerticalPadding)

@@ -9,7 +9,11 @@ import (
 )
 
 func (a *Browser) SetLibrary(result server.Result) {
+	if result.Root == "" {
+		a.stopLocalWatch()
+	}
 	a.ClosePreview()
+	a.CopyFailures = 0
 	a.ResetPreviewCache()
 	a.Thumbnails.Reset(a.Ctx)
 	a.replaceLibrary(result)

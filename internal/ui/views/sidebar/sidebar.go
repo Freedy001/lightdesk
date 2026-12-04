@@ -9,6 +9,7 @@ import (
 
 	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
+	"lightdesk/internal/search"
 	"lightdesk/internal/server/platform"
 	"lightdesk/internal/ui/icons"
 	"lightdesk/internal/ui/state"
@@ -92,18 +93,9 @@ func View(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, vibrant
 				}
 			})
 
-			ui.Row(c).FillWidth().Gap(6).Children(func() {
-				chipButton(c, p, icons.Camera, "连接 A7C", state.DefaultSource, false, a.Task != "" || a.Picking, func() {
-					a.Scan(state.DefaultSource)
-				}).Grow(1)
-				chipButton(c, p, icons.Refresh, "重新扫描", "重新扫描当前照片来源", a.Task == "扫描照片" || a.SystemPhotos.Loading, a.Task != "" || a.Picking || a.SystemPhotos.Loading, func() {
-					if a.SystemPhotos.Active {
-						a.RetrySystemPhotos()
-					} else {
-						a.Scan(a.Root)
-					}
-				}).Grow(1)
-			})
+			chipButton(c, p, icons.Camera, "连接 A7C", state.DefaultSource, false, a.Task != "" || a.Picking, func() {
+				a.Scan(state.DefaultSource)
+			}).FillWidth()
 		})
 
 		ui.Box(c).FillWidth().Height(1).Background(p.Hairline)
@@ -164,7 +156,9 @@ func bottomSettingsBar(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Pal
 	} else if modelPhase == state.ModelIndexComplete {
 		modelPhase = state.ModelIndexNone
 	}
+
 	showIndicator := showCheck || a.IndexIndicatorVisible()
+	background := s.BackgroundIndexes()
 	if !showIndicator {
 		s.IndexPopoverOpen = false
 	}
@@ -205,7 +199,7 @@ func bottomSettingsBar(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Pal
 		if showIndicator {
 			reduceMotion := c.Preferences().ReduceMotion
 			ringBtn := ui.ButtonBase(c.Key("index-ring-btn")).Size(38, 38).Radius(9).Center().Shrink(0).
-				Cursor(ui.CursorPointer).Label("查看索引详情").Tooltip(indexIndicatorTooltip(a, modelPhase)).
+				Cursor(ui.CursorPointer).Label("查看索引详情").Tooltip(indexIndicatorTooltip(a, modelPhase, len(background))).
 				OnClick(func() { s.IndexPopoverOpen = !s.IndexPopoverOpen })
 			ringBg := ui.Transparent
 			if s.IndexPopoverOpen || ringBtn.Pressed() {
@@ -214,7 +208,7 @@ func bottomSettingsBar(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Pal
 				ringBg = p.SurfaceHover
 			}
 
-			rings := activeRingSpecs(a, t, p, modelPhase)
+			rings := activeRingSpecs(a, t, p, modelPhase, background)
 			ringBtn.Background(ringBg).Transition(theme.ColorEase)
 
 			switch {
@@ -248,18 +242,18 @@ func bottomSettingsBar(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Pal
 					ui.Icon(c, icons.Sparkles).FontSize(12).TextColor(animIcon)
 				})
 			}
-			if showCheck {
+			if showCheck && len(rings) == 0 {
 				ringBtn.Children(func() {
 					ui.Icon(c, icons.Check).FontSize(12.5).TextColor(p.Emerald)
 				})
 			}
 
-			indexDetailsPopover(a, c, t, p, ringBtn, modelPhase, len(rings), reduceMotion)
+			indexDetailsPopover(a, c, t, p, ringBtn, modelPhase, background, len(rings), reduceMotion)
 		}
 	})
 }
 
-func activeRingSpecs(a *state.Browser, t *ui.Theme, p theme.Palette, modelPhase state.ModelIndexPhase) []ringSpec {
+func activeRingSpecs(a *state.Browser, t *ui.Theme, p theme.Palette, modelPhase state.ModelIndexPhase, background []state.BackgroundIndex) []ringSpec {
 	s := &a.Search
 	var rings []ringSpec
 	if a.ScanActive() {
@@ -270,6 +264,23 @@ func activeRingSpecs(a *state.Browser, t *ui.Theme, p theme.Palette, modelPhase 
 		})
 	}
 	if spec, ok := modelIndexRingSpec(s, t, p, modelPhase); ok {
+		rings = append(rings, spec)
+	} else if len(background) > 0 {
+		var done, total int
+		var running, indeterminate bool
+		for _, job := range background {
+			done += job.Status.Ready + job.Status.Failed
+			total += job.Status.Total
+			running = running || !job.Paused
+			indeterminate = indeterminate || (!job.Paused && job.Status.Total == 0)
+		}
+		spec := ringSpec{color: p.Emerald, indeterminate: indeterminate}
+		if total > 0 {
+			spec.frac = float64(done) / float64(total)
+		}
+		if !running {
+			spec.color, spec.glyph = p.Amber, ringGlyphPause
+		}
 		rings = append(rings, spec)
 	}
 	if s.DownloadingAny() {
@@ -330,7 +341,7 @@ func modelIndexRingSpec(s *state.PhotoSearch, t *ui.Theme, p theme.Palette, phas
 	}
 }
 
-func indexIndicatorTooltip(a *state.Browser, phase state.ModelIndexPhase) string {
+func indexIndicatorTooltip(a *state.Browser, phase state.ModelIndexPhase, backgroundCount int) string {
 	s := &a.Search
 	var parts []string
 	if a.ScanActive() {
@@ -356,13 +367,16 @@ func indexIndicatorTooltip(a *state.Browser, phase state.ModelIndexPhase) string
 	case state.ModelIndexComplete:
 		parts = append(parts, fmt.Sprintf("内容索引已完成 · 共 %d 张照片可按画面搜索（点击查看详情）", s.Index.Ready))
 	case state.ModelIndexUnindexed:
-		parts = append(parts, fmt.Sprintf("当前目录 %d 张照片尚未建立内容索引（点击开始建库）", s.Index.Total))
+		parts = append(parts, fmt.Sprintf("%d 张照片尚未建立内容索引（点击查看详情）", s.Index.Total))
+	}
+	if backgroundCount > 0 {
+		parts = append(parts, fmt.Sprintf("%d 个来源有后台索引任务", backgroundCount))
 	}
 	if s.DownloadingAny() {
 		parts = append(parts, s.DownloadSummary())
 	}
 	if len(parts) == 0 {
-		return "查看扫描、建库与模型下载进度"
+		return "查看扫描与建库进度"
 	}
 	return strings.Join(parts, " · ")
 }
@@ -463,7 +477,7 @@ func drawSingleRing(painter *ui.Painter, cx, cy, radius, strokeW float32, trackC
 	})
 }
 
-func indexDetailsPopover(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, anchor ui.Element, modelPhase state.ModelIndexPhase, activeRingCount int, reduceMotion bool) {
+func indexDetailsPopover(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, anchor ui.Element, modelPhase state.ModelIndexPhase, background []state.BackgroundIndex, activeRingCount int, reduceMotion bool) {
 	s := &a.Search
 	sheetTint := ui.RGBA(252, 252, 251, 0.92)
 	if p.Dark {
@@ -521,6 +535,24 @@ func indexDetailsPopover(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.P
 				}
 				shown++
 				modelIndexPopoverSection(a, c, t, p, modelPhase, scanActive, len(dlKeys) > 0, multiRings, reduceMotion)
+			}
+
+			for _, job := range background {
+				if shown > 0 {
+					ui.Box(c).FillWidth().Height(1).Background(p.Hairline)
+				}
+				shown++
+				spec := ringSpec{frac: job.Fraction(), indeterminate: job.Status.Total == 0, color: p.Emerald}
+				label := "后台建库"
+				if job.Paused {
+					spec.indeterminate = false
+					spec.color, spec.glyph = p.Amber, ringGlyphPause
+					label = "内存紧张，已暂停"
+				}
+				if job.Status.Total > 0 {
+					label = fmt.Sprintf("%s · %d / %d", label, job.Status.Ready+job.Status.Failed, job.Status.Total)
+				}
+				ringDetailRow(c, t, p, spec, reduceMotion, filepath.Base(job.Source), "", label, job.Source, nil)
 			}
 
 			for _, key := range dlKeys {
@@ -596,7 +628,6 @@ func modelIndexPopoverSection(a *state.Browser, c *ui.Context, t *ui.Theme, p th
 		}
 	}
 
-	canResume := !s.Offline && s.Pressure != platform.MemoryCritical
 	ui.Column(c).FillWidth().Gap(8).Children(func() {
 		switch phase {
 		case state.ModelIndexComplete:
@@ -604,13 +635,20 @@ func modelIndexPopoverSection(a *state.Browser, c *ui.Context, t *ui.Theme, p th
 				"模型向量建库", "", "已完成 100%", s.ModelIndexProgressText(), nil)
 		case state.ModelIndexUnindexed:
 			startLabel := "开始建库"
-			if s.Pressure == platform.MemoryWarning {
+			if s.CanForceResumeIndex() {
 				startLabel = "强制建库"
 			}
 			badgeDetailRow(c, t, p, p.Cobalt, p.CobaltSoft, icons.Sparkles,
 				"模型向量建库", "", "未建库", s.ModelIndexProgressText(), func() {
-					popLinkButton(c, startLabel, p.Cobalt, !canResume, a.StartSearchIndex)
+					popLinkButton(c, startLabel, p.Cobalt, s.Offline, a.StartSearchIndex)
 				})
+			if a.SystemPhotos.Active {
+				note := "索引覆盖整个图库，iCloud 照片会按需加载。"
+				if s.Config.Mode == search.ModeRemote {
+					note += "照片预览会发送到已配置的远程服务。"
+				}
+				ui.Text(c, note).FontSize(11).TextColor(t.TextMuted)
+			}
 		default:
 			spec, _ := modelIndexRingSpec(s, t, p, phase)
 			pctText := fmt.Sprintf("%d%%", pct)
@@ -642,33 +680,33 @@ func modelIndexPopoverSection(a *state.Browser, c *ui.Context, t *ui.Theme, p th
 					} else {
 						pctText = "内存紧张暂停"
 					}
-					actions = func() {
-						popLinkButton(c, "强制继续", p.Cobalt, !canResume, a.StartSearchIndex)
-					}
+				}
+				actions = func() {
+					popLinkButton(c, "强制继续", p.Cobalt, s.Offline, a.StartSearchIndex)
 				}
 			case state.ModelIndexPausedUser:
 				pctText = fmt.Sprintf("已暂停 %d%%", pct)
 				resumeLabel, resumeCol := "继续", p.Emerald
-				if s.Pressure == platform.MemoryWarning {
+				if s.CanForceResumeIndex() {
 					resumeLabel, resumeCol = "强制继续", p.Cobalt
 				}
 				actions = func() {
 					if s.Index.Failed > 0 {
-						popLinkButton(c, "重试失败", p.Amber, !canResume, a.RetrySearchIndex)
+						popLinkButton(c, "重试失败", p.Amber, s.Offline, a.RetrySearchIndex)
 					}
-					popLinkButton(c, resumeLabel, resumeCol, !canResume, a.StartSearchIndex)
+					popLinkButton(c, resumeLabel, resumeCol, s.Offline, a.StartSearchIndex)
 				}
 			case state.ModelIndexOffline:
 				pctText = "来源已断开"
 			case state.ModelIndexError:
 				pctText = "建库中断"
 				actions = func() {
-					popLinkButton(c, "重试", p.Cobalt, !canResume, a.StartSearchIndex)
+					popLinkButton(c, "重试", p.Cobalt, s.Offline, a.StartSearchIndex)
 				}
 			case state.ModelIndexCompleteWithFailed:
 				pctText = "已完成（有失败）"
 				actions = func() {
-					popLinkButton(c, "重试失败", p.Amber, !canResume, a.RetrySearchIndex)
+					popLinkButton(c, "重试失败", p.Amber, s.Offline, a.RetrySearchIndex)
 				}
 			}
 			ringDetailRow(c, t, p, spec, reduceMotion, "模型向量建库", ringTag, pctText, metaText, actions)
@@ -809,7 +847,7 @@ func dateButton(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, d
 			a.SelectDate(date, row.ClickModifiers())
 		}
 	})
-	if date != "" && !a.SystemPhotos.Active {
+	if date != "" {
 		row.ContextMenu(func(m *ui.Menu) {
 			if a.SelectedDates[date] && len(a.SelectedDates) > 1 {
 				if m.Item(fmt.Sprintf("导出所选 %d 个日期", len(a.SelectedDates))).Disabled(!a.CanQueueCopy()).Chosen() {

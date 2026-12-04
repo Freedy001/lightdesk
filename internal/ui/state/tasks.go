@@ -56,6 +56,8 @@ func (a *Browser) Scan(root string) {
 	if a.Task != "" || a.Picking {
 		return
 	}
+	a.CancelFolderRename()
+	a.cancelInFlightLocalRefresh()
 	a.leaveSystemPhotos()
 	a.ClosePreview()
 	a.suspendSearchForScan()
@@ -109,7 +111,7 @@ func (a *Browser) Scan(root string) {
 			}
 		}, publish)
 		return func() {
-			defer a.finishSearchScan()
+			defer a.finishSearchScan(false)
 			a.ScanTotal = 0
 			if err != nil {
 				if rollback != nil {
@@ -133,6 +135,7 @@ func (a *Browser) Scan(root string) {
 			if err := a.History.Record(result.Root); err != nil {
 				a.Status += " · 无法保存目录历史"
 			}
+			a.watchLocalRoot(a.Root)
 		}
 	})
 }
@@ -157,6 +160,7 @@ func (a *Browser) runTask(phase string, run func(context.Context, func(server.Pr
 		a.Update(func() {
 			a.Task, a.cancel, a.Stopping = "", nil, false
 			finish()
+			a.trySilentLocalRefresh()
 		})
 	})
 }

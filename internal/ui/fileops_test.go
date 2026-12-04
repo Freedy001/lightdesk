@@ -406,4 +406,55 @@ func TestSidebarCreateFolderDragMoveAndCopy(t *testing.T) {
 	if a.ActiveFolder() != pickedDir {
 		t.Fatalf("restored folder not reselected: active=%q want=%q", a.ActiveFolder(), pickedDir)
 	}
+
+	openRename := func(path string) {
+		t.Helper()
+		row, ok := a.Folders.RowRects[path]
+		if !ok {
+			t.Fatalf("missing folder row for %q", path)
+		}
+		tt.RightClickAt(row.X+row.W/2, row.Y+row.H/2)
+		if err := tt.ChooseMenuItem("重命名"); err != nil {
+			t.Fatal(err)
+		}
+		if edit := a.Folders.Rename; edit == nil || edit.Path != path || edit.Name != filepath.Base(path) || a.NewFolderOpen {
+			t.Fatalf("inline editor did not show the current name %q: %+v", filepath.Base(path), edit)
+		}
+	}
+	rename := func(name string) {
+		t.Helper()
+		tt.Key(ui.Cmd, ui.KeyA)
+		tt.Type(name)
+		tt.Key(0, ui.KeyEnter)
+		waitFor(func() bool { return a.Task == "" }, tt.Frame)
+	}
+	tt.Key(ui.Cmd, ui.KeyA)
+	openRename(pickedDir)
+	rename("AlbumA")
+	if edit := a.Folders.Rename; edit == nil || edit.Error != "已存在同名文件夹或文件" || !tt.HasText(edit.Error) {
+		t.Fatalf("conflicting name did not leave a visible error and editable draft: %+v", edit)
+	}
+	rename("选片")
+	renamed := filepath.Join(root, "选片")
+	if a.Folders.Rename != nil || a.ActiveFolder() != renamed || a.Folders.Counts[renamed] != 3 || len(a.Selected) != 3 {
+		t.Fatalf("renamed folder lost its view: active=%q, counts=%v, selection=%v", a.ActiveFolder(), a.Folders.Counts, a.Selected)
+	}
+	if _, err := os.Stat(pickedDir); !os.IsNotExist(err) {
+		t.Fatalf("old path remains after rename: %v", err)
+	}
+	openRename(root)
+	rename("RenamedSource")
+	newRoot := filepath.Join(filepath.Dir(root), "RenamedSource")
+	newFolder := filepath.Join(newRoot, "选片")
+	if a.Root != newRoot || a.ActiveFolder() != newFolder || !a.Folders.Outline.Open.Has(newRoot) || len(a.History.Paths) != 1 || a.History.Paths[0] != newRoot {
+		t.Fatalf("source rename lost the current folder or history: source=%q, active=%q, history=%v", a.Root, a.ActiveFolder(), a.History.Paths)
+	}
+	photo := a.Photos[a.Filtered[0]]
+	if filepath.Dir(photo.Path) != newFolder {
+		t.Fatalf("photo path was not updated: %q", photo.Path)
+	}
+	result, err := lib.Copy(ctx, []string{photo.ID}, t.TempDir(), false, func(server.Progress) {})
+	if err != nil || result.Copied != 1 {
+		t.Fatalf("copy after renaming source: %+v, %v", result, err)
+	}
 }

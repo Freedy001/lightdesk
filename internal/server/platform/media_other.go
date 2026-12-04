@@ -16,9 +16,15 @@ func SystemPhotosStatus() error { return errMediaUnavailable }
 
 func ObserveSystemPhotos(chan<- struct{}) (func(), error) { return nil, errMediaUnavailable }
 
-func ReadSystemPhotos(context.Context, string) (SystemPhotosSnapshot, error) {
+func ReadSystemPhotos(context.Context, string, bool) (SystemPhotosSnapshot, error) {
 	return SystemPhotosSnapshot{}, errMediaUnavailable
 }
+
+func ReadSystemPhotoOriginal(context.Context, string, ReceivePhotoOriginal) error {
+	return errMediaUnavailable
+}
+
+func ClipboardChangeCount() int64 { return 0 }
 
 func SystemPhotoImage(context.Context, string, int, func(float64)) ([]byte, error) {
 	return nil, errMediaUnavailable

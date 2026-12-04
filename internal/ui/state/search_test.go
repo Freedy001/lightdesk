@@ -5,12 +5,14 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/jpeg"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -41,6 +43,107 @@ func (m searchTestModel) Rerank(_ context.Context, _ string, photos [][]byte) ([
 	close(m.started)
 	<-m.release
 	return make([]float64, len(photos)), nil
+}
+
+type blockingIndexModel struct {
+	searchTestModel
+	calls   atomic.Int32
+	blocked chan struct{}
+	release chan struct{}
+}
+
+func (m *blockingIndexModel) Embed(ctx context.Context, query string, image []byte) ([]float32, error) {
+	if m.calls.Add(1) == 2 {
+		close(m.blocked)
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-m.release:
+		}
+	}
+	return m.searchTestModel.Embed(ctx, query, image)
+}
+
+func TestIndexContinuesAfterSwitchingDirectories(t *testing.T) {
+	makeSource := func(name string, count int) string {
+		root := filepath.Join(t.TempDir(), name)
+		if err := os.Mkdir(root, 0700); err != nil {
+			t.Fatal(err)
+		}
+		var imageData bytes.Buffer
+		if err := jpeg.Encode(&imageData, image.NewGray(image.Rect(0, 0, 16, 16)), nil); err != nil {
+			t.Fatal(err)
+		}
+		for i := range count {
+			path := filepath.Join(root, fmt.Sprintf("%d.jpg", i))
+			if err := os.WriteFile(path, imageData.Bytes(), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return root
+	}
+	first, second := makeSource("first", 3), makeSource("second", 1)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	app := New(ctx, server.New(t.TempDir()))
+	model := &blockingIndexModel{
+		searchTestModel: searchTestModel{noRerank: true},
+		blocked:         make(chan struct{}),
+		release:         make(chan struct{}),
+	}
+	app.Search.model = model
+	updates := make(chan func(), 64)
+	app.Update = func(fn func()) { updates <- fn }
+	waitFor := func(ready func() bool) {
+		t.Helper()
+		for !ready() {
+			select {
+			case fn := <-updates:
+				fn()
+			case <-ctx.Done():
+				t.Fatalf("waiting for index: root=%q task=%q status=%+v background=%+v err=%q",
+					app.Root, app.Task, app.Search.Index, app.Search.BackgroundIndexes(), app.Search.IndexErr)
+			}
+		}
+	}
+
+	app.Scan(first)
+	waitFor(func() bool { return app.Task == "" && app.Search.Index.Total == 3 })
+	first = app.Root
+	app.StartSearchIndex()
+	waitFor(func() bool { return app.Search.Index.Ready == 1 })
+	select {
+	case <-model.blocked:
+	case <-ctx.Done():
+		t.Fatal("second photo did not start indexing")
+	}
+
+	app.Scan(second)
+	waitFor(func() bool { return app.Task == "" && app.Search.Index.Total == 1 })
+	background := app.Search.BackgroundIndexes()
+	if !app.IndexIndicatorVisible() || len(background) != 1 || background[0].Source != first ||
+		background[0].Status.Ready != 1 || background[0].Paused || app.Search.Index.Enabled {
+		t.Fatalf("active directory or background progress is incorrect: current=%+v background=%+v", app.Search.Index, background)
+	}
+
+	app.Scan(first)
+	waitFor(func() bool { return app.Task == "" && app.Search.Indexing && app.Search.Index.Ready == 1 })
+	app.Scan(second)
+	waitFor(func() bool { return app.Task == "" && app.Search.Index.Total == 1 })
+	if got := model.calls.Load(); got != 2 {
+		t.Fatalf("switching back restarted the blocked index: %d embeds", got)
+	}
+	app.StartSearchIndex()
+	close(model.release)
+	waitFor(func() bool { return app.Search.Index.Ready == 1 && len(app.Search.BackgroundIndexes()) == 0 })
+	if got := model.calls.Load(); got != 4 {
+		t.Fatalf("indexed %d photos, want 3 from the background directory and 1 from the current directory", got)
+	}
+	app.Scan(first)
+	waitFor(func() bool { return app.Task == "" && app.Search.Index.Ready == 3 && app.Search.run == nil })
+	if got := model.calls.Load(); got != 4 {
+		t.Fatalf("returning to the completed directory triggered more embeds: %d", got)
+	}
 }
 
 func TestFilterChangeDropsAnOlderSearch(t *testing.T) {
@@ -110,11 +213,11 @@ func TestRerankCommitsAfterMarqueeAndPreservesSelection(t *testing.T) {
 	second := server.Photo{ID: "two", Size: 200, Path: "/photos/two.jpg"}
 	app.Photos = []server.Photo{first, second}
 	app.Search.Submitted = "两张照片"
-	app.applySearchUpdate(search.Update{Stage: search.Recalled, Photos: []server.Photo{first, second}, Total: 2}, false)
+	app.applySearchUpdate(search.Update{Stage: search.Recalled, Photos: []server.Photo{first, second}, Total: 2}, false, false)
 	app.SelectPhoto(0, 0)
 	app.Preview.Open, app.Preview.Photo, app.Preview.At = true, 0, 0
 	app.Gallery.Drag = &Marquee{}
-	app.applySearchUpdate(search.Update{Stage: search.Ranked, Photos: []server.Photo{second, first}, Done: 2, Total: 2}, false)
+	app.applySearchUpdate(search.Update{Stage: search.Ranked, Photos: []server.Photo{second, first}, Done: 2, Total: 2}, false, false)
 	if !slices.Equal(app.Filtered, []int{0, 1}) {
 		t.Fatal("rerank moved photos during marquee")
 	}
@@ -495,31 +598,40 @@ func TestMemoryPressurePauseAndIndexLifecyclePhases(t *testing.T) {
 	}
 }
 
-func TestForceResumeIndexingUnderMemoryWarning(t *testing.T) {
+func TestManualIndexingContinuesThroughMemoryPressure(t *testing.T) {
 	root := t.TempDir()
-	file, err := os.Create(filepath.Join(root, "photo.jpg"))
-	if err != nil {
+	var pixels bytes.Buffer
+	if err := jpeg.Encode(&pixels, image.NewGray(image.Rect(0, 0, 16, 16)), nil); err != nil {
 		t.Fatal(err)
 	}
-	err = jpeg.Encode(file, image.NewGray(image.Rect(0, 0, 16, 16)), nil)
-	file.Close()
-	if err != nil {
-		t.Fatal(err)
+	writePhoto := func(name string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(root, name), pixels.Bytes(), 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
+	writePhoto("first.jpg")
+	writePhoto("second.jpg")
 
-	app := New(t.Context(), server.New(t.TempDir()))
-	app.Search.model = searchTestModel{started: make(chan struct{}), release: make(chan struct{}), noRerank: true}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	app := New(ctx, server.New(t.TempDir()))
+	model := &blockingIndexModel{
+		searchTestModel: searchTestModel{noRerank: true},
+		blocked:         make(chan struct{}),
+		release:         make(chan struct{}),
+	}
+	app.Search.model = model
+	s := &app.Search
 	updates := make(chan func(), 64)
 	app.Update = func(fn func()) { updates <- fn }
-	deadline, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
 	waitFor := func(ready func() bool) {
 		t.Helper()
 		for !ready() {
 			select {
 			case fn := <-updates:
 				fn()
-			case <-deadline.Done():
+			case <-ctx.Done():
 				t.Fatalf("timed out waiting for index state: phase=%v indexing=%v index=%+v err=%q",
 					app.ModelIndexPhase(), app.Search.Indexing, app.Search.Index, app.Search.IndexErr)
 			}
@@ -527,45 +639,42 @@ func TestForceResumeIndexingUnderMemoryWarning(t *testing.T) {
 	}
 
 	app.Scan(root)
-	waitFor(func() bool { return app.Task == "" && app.Search.Index.Total == 1 })
+	waitFor(func() bool { return app.Task == "" && s.Index.Total == 2 && s.run == nil })
 
-	// Under MemoryWarning, automatic indexing stays paused until the user forces it.
 	app.applySearchPressure(platform.MemoryWarning)
-	if !app.Search.IndexBlockedByMemory() || !app.Search.CanForceResumeIndex() {
-		t.Fatalf("expected memory warning to pause indexing with force-resume available")
+	app.refreshSearchIndex(search.IndexOptions{Enable: true})
+	waitFor(func() bool { return s.Index.Enabled && s.run == nil })
+	if app.ModelIndexPhase() != ModelIndexPausedMemory || !s.CanForceResumeIndex() || model.calls.Load() != 0 {
+		t.Fatal("automatic indexing should wait under memory pressure")
 	}
 
-	// Clicking "强制继续" (StartSearchIndex) overrides MemoryWarning and completes indexing.
 	app.StartSearchIndex()
-	if !app.Search.IgnoreMemoryWarning || app.Search.IndexBlockedByMemory() {
-		t.Fatalf("StartSearchIndex under MemoryWarning should set IgnoreMemoryWarning")
+	waitFor(func() bool { return s.Index.Ready == 1 })
+	select {
+	case <-model.blocked:
+	case <-ctx.Done():
+		t.Fatal("manual index did not start the second photo")
 	}
-	// Another MemoryWarning notification must not interrupt an explicitly force-resumed run.
-	app.applySearchPressure(platform.MemoryWarning)
-	if !app.Search.IgnoreMemoryWarning || app.Search.IndexBlockedByMemory() {
-		t.Fatalf("repeated MemoryWarning must not cancel force-resumed indexing")
+	run := s.run
+	for _, level := range []platform.MemoryPressure{
+		platform.MemoryWarning, platform.MemoryNormal, platform.MemoryWarning, platform.MemoryCritical, platform.MemoryCritical,
+	} {
+		app.applySearchPressure(level)
+		if s.run != run || app.ModelIndexPhase() != ModelIndexRunning || s.IndexBlockedByMemory() {
+			t.Fatalf("memory pressure %v interrupted the manual index: phase=%v", level, app.ModelIndexPhase())
+		}
 	}
-	waitFor(func() bool { return !app.Search.Indexing && app.Search.Index.Ready == 1 })
-	if app.ModelIndexPhase() != ModelIndexComplete || app.Search.IgnoreMemoryWarning {
-		t.Fatalf("completed force-resumed run should settle and clear override: phase=%v ignore=%v",
-			app.ModelIndexPhase(), app.Search.IgnoreMemoryWarning)
+	close(model.release)
+	waitFor(func() bool { return s.run == nil && s.Index.Ready == 2 })
+	if app.ModelIndexPhase() != ModelIndexComplete || s.IndexCompletedSeq != 1 {
+		t.Fatalf("manual index did not complete: phase=%v completions=%d", app.ModelIndexPhase(), s.IndexCompletedSeq)
 	}
-	if s := &app.Search; s.IndexCompletedSeq != 1 {
-		t.Fatalf("successful indexing should emit one completion event, got %d", s.IndexCompletedSeq)
-	}
-
-	// Escalation to MemoryCritical clears override and blocks force-resume to protect the system.
-	app.Search.Index = search.IndexStatus{Enabled: true, Ready: 0, Total: 10}
-	app.applySearchPressure(platform.MemoryWarning)
-	app.Search.IgnoreMemoryWarning = true
-	app.Search.Indexing = true
-	app.applySearchPressure(platform.MemoryCritical)
-	if app.Search.IgnoreMemoryWarning || app.Search.Indexing || !app.Search.IndexBlockedByMemory() || app.Search.CanForceResumeIndex() {
-		t.Fatalf("MemoryCritical must revoke override and halt indexing: ignore=%v indexing=%v",
-			app.Search.IgnoreMemoryWarning, app.Search.Indexing)
+	writePhoto("third.jpg")
+	app.Scan(root)
+	waitFor(func() bool { return app.Task == "" && s.Index.Total == 3 && s.run == nil })
+	if app.ModelIndexPhase() != ModelIndexPausedMemory || !s.CanForceResumeIndex() || model.calls.Load() != 2 {
+		t.Fatal("a later automatic refresh should pause at critical pressure and offer force-resume")
 	}
 	app.StartSearchIndex()
-	if app.Search.IgnoreMemoryWarning || !app.Search.IndexBlockedByMemory() {
-		t.Fatalf("MemoryCritical must remain blocked even after StartSearchIndex")
-	}
+	waitFor(func() bool { return s.run == nil && s.Index.Ready == 3 })
 }

@@ -2,6 +2,7 @@ package platform
 
 import (
 	"errors"
+	"io"
 	"time"
 )
 
@@ -23,7 +24,13 @@ type SystemAlbum struct {
 }
 
 type SystemPhotosSnapshot struct {
-	Assets []SystemPhoto
-	Albums []SystemAlbum
-	Album  string
+	Assets        []SystemPhoto
+	LibraryAssets []SystemPhoto // nil when only the selected album was fetched
+	Albums        []SystemAlbum
+	Album         string
+	Complete      bool // full access to the library, including assets outside the selected album
 }
+
+// ReceivePhotoOriginal consumes the original filename and a scoped data reader.
+// The reader must finish writing before the receiver returns.
+type ReceivePhotoOriginal func(name string, writeTo func(io.Writer) error) error

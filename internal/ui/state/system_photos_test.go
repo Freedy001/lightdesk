@@ -29,8 +29,8 @@ func TestSystemPhotosRefreshPreservesSelectionByAssetID(t *testing.T) {
 	if edited.ID == original.ID || len(a.Selected) != 1 || !a.IsSelected(1) || !a.SelectedDates[original.Date] {
 		t.Fatalf("selection after a library edit: %v, dates: %v", a.Selected, a.SelectedDates)
 	}
-	if a.CanQueueCopy() || a.CanImportToFolder() || a.SelectedPhotoPaths() != nil {
-		t.Fatal("system library exposes local file operations")
+	if !a.CanQueueCopy() || a.CanImportToFolder() || a.SelectedPhotoPaths() != nil {
+		t.Fatal("expected copy support with no local paths or import target")
 	}
 	a.Kind = Videos
 	a.ApplyFilters()

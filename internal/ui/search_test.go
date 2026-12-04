@@ -14,6 +14,33 @@ import (
 	"lightdesk/internal/ui/theme"
 )
 
+func TestSystemPhotosContentSearchToolbar(t *testing.T) {
+	browser := state.New(t.Context(), server.New(t.TempDir()))
+	browser.SystemPhotos.Active = true
+	browser.SetLibrary(server.Result{Photos: []server.Photo{{ID: "sample", AssetID: "sample/L0/001"}}})
+	view := ui.NewTester(rootView(browser), 860, 580)
+	field, ok := view.Find("描述照片")
+	if !ok || field.W <= 0 || field.X < state.SidebarWidth || field.X+field.W > 860 {
+		t.Fatalf("system Photos search field is missing or clipped: %+v", field)
+	}
+	view.Key(ui.Cmd, ui.KeyF)
+	view.Type("雪山日出")
+	if browser.Search.Draft != "雪山日出" {
+		t.Fatalf("search shortcut did not focus system Photos input: %q", browser.Search.Draft)
+	}
+	view.Key(0, ui.KeyEnter)
+	if !browser.Search.DetailsOpen {
+		t.Fatal("submitting a search without a model should open model settings")
+	}
+	browser.Search.DetailsOpen = false
+	browser.Search.Submitted, browser.Search.Phase = "雪山日出", state.SearchEmpty
+	browser.Filtered = nil
+	view.Frame()
+	if !view.HasText("当前筛选下没有已建库照片") {
+		t.Fatal("system Photos should display the content-search empty state")
+	}
+}
+
 func TestSingleRowToolbarSettingsBarAndModal(t *testing.T) {
 	browser := state.New(t.Context(), server.New(t.TempDir()))
 	browser.SetLibrary(server.Result{Root: t.TempDir()})
@@ -29,7 +56,7 @@ func TestSingleRowToolbarSettingsBarAndModal(t *testing.T) {
 	// Single-row top command bar controls must fit cleanly at both minimum and desktop widths.
 	for _, width := range []int{860, 1400} {
 		view.SetSize(width, 640)
-		for _, name := range []string{"描述照片", "切换外观", "创建文件夹", "复制所选"} {
+		for _, name := range []string{"描述照片", "切换外观", "紧凑正方形"} {
 			rect, ok := view.Find(name)
 			if !ok || rect.W <= 0 || rect.X < state.SidebarWidth || rect.X+rect.W > float32(width) {
 				t.Fatalf("%d DIP: %q missing or clipped: %+v", width, name, rect)
@@ -361,22 +388,13 @@ func TestMemoryPressureRingPopoverAndToolbarChip(t *testing.T) {
 		t.Fatalf("memory pressure pause copy missing from popover or toolbar: texts=%q", view.Texts())
 	}
 
-	// Clicking "强制继续" under MemoryWarning overrides the warning so indexing can resume.
-	if err := view.Click("强制继续"); err != nil {
-		t.Fatal(err)
-	}
-	if !browser.Search.IgnoreMemoryWarning {
-		t.Fatal("clicking 强制继续 should enable IgnoreMemoryWarning")
-	}
-	// Reset override to continue testing paused UI states and MemoryCritical safety guard.
-	browser.Search.IgnoreMemoryWarning = false
-	view.Frame()
-
-	// Escalating to MemoryCritical removes the force-continue button to protect the system.
 	browser.Search.Pressure = platform.MemoryCritical
 	view.Frame()
-	if !view.HasText("内存严重不足 40%") || view.HasText("强制继续") {
-		t.Fatalf("critical memory pressure should hide 强制继续: texts=%q", view.Texts())
+	if !view.HasText("内存严重不足 40%") {
+		t.Fatalf("critical memory pressure should explain why indexing paused: texts=%q", view.Texts())
+	}
+	if err := view.Click("强制继续"); err != nil {
+		t.Fatalf("critical memory pressure should offer a clickable 强制继续 action: %v", err)
 	}
 	browser.Search.Pressure = platform.MemoryWarning
 	view.Frame()
@@ -391,7 +409,7 @@ func TestMemoryPressureRingPopoverAndToolbarChip(t *testing.T) {
 
 	// Compact minimum width (860 DIP) keeps toolbar chip and all header controls unclipped.
 	view.SetSize(860, 640)
-	for _, name := range []string{"描述照片", "查看内容索引状态", "切换外观", "创建文件夹", "复制所选"} {
+	for _, name := range []string{"描述照片", "查看内容索引状态", "切换外观", "紧凑正方形"} {
 		rect, ok := view.Find(name)
 		if !ok || rect.W <= 0 || rect.X < state.SidebarWidth || rect.X+rect.W > 860 {
 			t.Fatalf("860 DIP: %q missing or clipped during memory pause: %+v", name, rect)
@@ -493,99 +511,99 @@ func TestSettingsTabSwitchAnimation(t *testing.T) {
 	}
 	localTab, envTab := localTabAcc.Bounds, envTabAcc.Bounds
 
-	// Scan the underline strip at the bottom of the tab buttons for the cobalt indicator.
-	underlineBounds := func() (centerX, spanW float64) {
+	// Tabs should be stacked vertically in the left sidebar, to the left of the detail pane.
+	if math.Abs(float64(localTab.X-envTab.X)) > 1 || !(localTab.Y+localTab.H < envTab.Y) {
+		t.Fatalf("settings tabs are not stacked vertically on the left: local=%+v env=%+v", localTab, envTab)
+	}
+	contentRect, ok := view.Find("召回模型")
+	if !ok || contentRect.X <= localTab.X+localTab.W {
+		t.Fatalf("settings detail content is not placed to the right of sidebar tabs: local=%+v content=%+v", localTab, contentRect)
+	}
+
+	// Scan the right side of the sidebar tabs for the cobalt active selection pill
+	// (avoiding the left icon badge column so inactive blue badges don't skew the centroid).
+	pillCenterY := func() float64 {
 		t.Helper()
 		img := view.Image()
-		y0 := int(localTab.Y + localTab.H - 4)
-		y1 := int(localTab.Y + localTab.H + 2)
-		x0 := int(localTab.X) - 6
-		x1 := int(envTab.X+envTab.W) + 6
-		minX, maxX := x1, x0
+		x0 := int(localTab.X + localTab.W - 28)
+		x1 := int(localTab.X + localTab.W - 6)
+		y0 := int(localTab.Y) - 4
+		y1 := int(envTab.Y+envTab.H) + 4
 		var sum, count float64
 		for y := y0; y <= y1; y++ {
 			for x := x0; x <= x1; x++ {
 				p := img.RGBAAt(x, y)
 				if isCobalt(p) {
-					sum += float64(x)
+					sum += float64(y)
 					count++
-					if x < minX {
-						minX = x
-					}
-					if x > maxX {
-						maxX = x
-					}
 				}
 			}
 		}
 		if count == 0 {
-			t.Fatalf("cobalt settings tab underline indicator not found in y=%d..%d x=%d..%d (local=%+v env=%+v)",
-				y0, y1, x0, x1, localTab, envTab)
+			t.Fatalf("cobalt settings sidebar pill not found in x=%d..%d y=%d..%d (local=%+v env=%+v)",
+				x0, x1, y0, y1, localTab, envTab)
 		}
-		return sum / count, float64(maxX - minX + 1)
+		return sum / count
 	}
 
-	startX, startW := underlineBounds()
+	startY := pillCenterY()
 
-	// Switch forward: 本地模型 (0) -> 环境 (2).
+	// Switch downward: 本地模型 (0) -> 环境 (4).
 	if err := view.Click("环境"); err != nil {
 		t.Fatal(err)
 	}
 	view.Advance(45 * time.Millisecond)
-	midX, _ := underlineBounds()
+	midY := pillCenterY()
 	envRowMid, ok := view.Find("ExifTool 元数据引擎")
 	if !ok {
 		t.Fatal("missing environment tab content mid-transition")
 	}
 	view.Advance(380 * time.Millisecond)
-	endX, endW := underlineBounds()
+	endY := pillCenterY()
 	envRowEnd, ok := view.Find("ExifTool 元数据引擎")
 	if !ok {
 		t.Fatal("missing environment tab content after settle")
 	}
 
-	if !(startX < midX && midX < endX) {
-		t.Fatalf("settings tab underline did not slide forward: start=%.1f mid=%.1f end=%.1f", startX, midX, endX)
+	if !(startY < midY && midY < endY) {
+		t.Fatalf("settings sidebar pill did not slide downward: start=%.1f mid=%.1f end=%.1f", startY, midY, endY)
 	}
-	if !(endW < startW-10) {
-		t.Fatalf("settings tab underline did not morph width from 本地模型 to 环境: startW=%.1f endW=%.1f", startW, endW)
-	}
-	if !(envRowMid.X > envRowEnd.X+3) {
-		t.Fatalf("environment tab content did not slide in from the right: midX=%.1f settledX=%.1f", envRowMid.X, envRowEnd.X)
+	if !(envRowMid.Y > envRowEnd.Y+2) {
+		t.Fatalf("environment tab content did not slide in from below: midY=%.1f settledY=%.1f", envRowMid.Y, envRowEnd.Y)
 	}
 
-	// Switch backward: 环境 (2) -> 外部服务 (1).
+	// Switch upward: 环境 (4) -> 外部服务 (1).
 	if err := view.Click("外部服务"); err != nil {
 		t.Fatal(err)
 	}
 	view.Advance(45 * time.Millisecond)
-	backMidX, _ := underlineBounds()
+	backMidY := pillCenterY()
 	remoteMid, ok := view.Find("测试连接")
 	if !ok {
 		t.Fatal("missing remote tab content mid-transition")
 	}
 	view.Advance(380 * time.Millisecond)
-	backEndX, _ := underlineBounds()
+	backEndY := pillCenterY()
 	remoteEnd, ok := view.Find("测试连接")
 	if !ok {
 		t.Fatal("missing remote tab content after settle")
 	}
 
-	if !(endX > backMidX && backMidX > backEndX) {
-		t.Fatalf("settings tab underline did not slide backward: start=%.1f mid=%.1f end=%.1f", endX, backMidX, backEndX)
+	if !(endY > backMidY && backMidY > backEndY) {
+		t.Fatalf("settings sidebar pill did not slide upward: start=%.1f mid=%.1f end=%.1f", endY, backMidY, backEndY)
 	}
-	if !(remoteMid.X < remoteEnd.X-3) {
-		t.Fatalf("remote tab content did not slide in from the left: midX=%.1f settledX=%.1f", remoteMid.X, remoteEnd.X)
+	if !(remoteMid.Y < remoteEnd.Y-2) {
+		t.Fatalf("remote tab content did not slide in from above: midY=%.1f settledY=%.1f", remoteMid.Y, remoteEnd.Y)
 	}
 
-	// Keyboard arrow navigation works via TabsBase.
-	view.Key(0, ui.KeyLeft)
+	// Vertical keyboard arrow navigation works via TabsBase.
+	view.Key(0, ui.KeyUp)
 	if browser.Search.DialogTab != state.SearchTabLocal {
-		t.Fatalf("left arrow did not move back to 本地模型 tab: got %d", browser.Search.DialogTab)
+		t.Fatalf("up arrow did not move back to 本地模型 tab: got %d", browser.Search.DialogTab)
 	}
 	view.Advance(380 * time.Millisecond)
 
-	// ReduceMotion settles immediately without horizontal slide.
+	// ReduceMotion settles immediately without vertical slide.
 	view.SetPreferences(ui.Preferences{ReduceMotion: true})
 	if err := view.Click("环境"); err != nil {
 		t.Fatal(err)
@@ -596,8 +614,8 @@ func TestSettingsTabSwitchAnimation(t *testing.T) {
 	}
 	view.Advance(380 * time.Millisecond)
 	settledRow, _ := view.Find("ExifTool 元数据引擎")
-	if math.Abs(float64(immRow.X-settledRow.X)) > 0.5 {
-		t.Fatalf("reduced-motion settings tab content moved from %.1f to %.1f", immRow.X, settledRow.X)
+	if math.Abs(float64(immRow.Y-settledRow.Y)) > 0.5 {
+		t.Fatalf("reduced-motion settings tab content moved from %.1f to %.1f", immRow.Y, settledRow.Y)
 	}
 }
 

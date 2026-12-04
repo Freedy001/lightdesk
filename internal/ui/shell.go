@@ -43,14 +43,15 @@ func rootView(a *state.Browser) func(*ui.Context) {
 			mainStage(a, c, t, p)
 		})
 
-		if !a.SystemPhotos.Active && !a.Preview.Open && !a.ResultsOpen && !a.NewFolderOpen && !a.Search.DetailsOpen {
+		if !a.Preview.Open && !a.NewFolderOpen && !a.Search.DetailsOpen {
 			c.OnWindowShortcut(ui.Cmd, ui.KeyF, func() { a.Search.Field.SelectAll(c) })
 		}
-		if !a.Preview.Open && !a.ResultsOpen && !a.NewFolderOpen && !a.Search.DetailsOpen && !c.FocusTakesText() {
+		if !a.Preview.Open && !a.NewFolderOpen && !a.Search.DetailsOpen && !c.FocusTakesText() {
 			for _, mods := range []ui.Modifiers{ui.Super, ui.Ctrl} {
 				c.OnWindowShortcut(mods, ui.KeyA, a.SelectAll)
+				c.OnWindowShortcut(mods, ui.KeyC, func() { a.CopySelectionToClipboard(c) })
+				c.OnWindowShortcut(mods, ui.KeyR, a.RefreshCurrentSource)
 				if !a.SystemPhotos.Active {
-					c.OnWindowShortcut(mods, ui.KeyC, func() { a.CopySelectionToClipboard(c) })
 					c.OnWindowShortcut(mods, ui.KeyV, func() { a.PasteFromClipboard(c) })
 					c.OnWindowShortcut(mods, ui.KeyZ, a.Undo)
 				}
@@ -73,7 +74,6 @@ func rootView(a *state.Browser) func(*ui.Context) {
 			dragTransferBadge(a, c, t, p, d)
 		}
 		preview.Dialog(a, c, t, p)
-		results.Dialog(a, c, t, p)
 		results.NewFolderDialog(a, c, t, p)
 		results.SearchDialog(a, c, t, p)
 	}

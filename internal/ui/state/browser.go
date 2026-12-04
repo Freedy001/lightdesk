@@ -165,6 +165,7 @@ type Browser struct {
 
 	SystemPhotos   SystemPhotosState
 	Search         PhotoSearch
+	localWatch     localWatchState
 	SidebarTab     int
 	Folders        *FolderNavigation
 	SelectedDates  map[string]bool
@@ -182,22 +183,22 @@ type Browser struct {
 	Cursor, Anchor int
 	Gallery        GalleryState
 
-	Picking  bool
-	Task     string
-	Progress server.Progress
-	cancel   context.CancelFunc
-	Stopping bool
+	Picking        bool
+	Task           string
+	Progress       server.Progress
+	cancel         context.CancelFunc
+	Stopping       bool
+	fileOpsPending int
 
-	CopyQueue   *copyqueue.Queue
-	ResultsOpen bool
-	Destination string
-	ByDate      bool
-	CopyResult  string
+	CopyQueue    *copyqueue.Queue
+	Destination  string
+	CopyFailures int
 
-	NewFolderOpen   bool
-	NewFolderParent string
-	NewFolderName   string
-	NewFolderErr    string
+	NewFolderOpen     bool
+	NewFolderParent   string
+	NewFolderName     string
+	NewFolderErr      string
+	FolderRenameField ui.Handle
 
 	UndoStack []UndoEntry
 
@@ -217,7 +218,6 @@ func New(ctx context.Context, lib *server.Library) *Browser {
 		Exiftool:  server.Exiftool() != "",
 		TileWidth: 190,
 		Order:     "最新优先",
-		ByDate:    true,
 		Folders:   NewFolderNavigation("", nil),
 		Selected:  make(map[int]uint64),
 		Cursor:    -1,

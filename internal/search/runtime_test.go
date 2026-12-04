@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/color"
 	"image/jpeg"
+	"net/http"
 	"os"
 	"slices"
 	"testing"
@@ -48,6 +50,39 @@ func TestModelPayloadsAndResultMapping(t *testing.T) {
 	results[0] = results[1]
 	if _, err := orderScores(results, 2); err == nil {
 		t.Fatal("duplicate response index accepted")
+	}
+}
+
+func TestManualIndexEmbeddingAtCriticalMemoryPressure(t *testing.T) {
+	ctx := t.Context()
+	model := newRuntime(runtimeConfig{Dimensions: 2})
+	defer model.Close()
+	model.client.Transport = handlerTransport{handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"data":[{"index":0,"embedding":[1,0]}]}`)
+	})}
+	done := make(chan struct{})
+	close(done)
+	embed := &modelProcess{addr: "http://model.invalid", done: done}
+	model.embed, model.rerank = embed, &modelProcess{done: done}
+	finish := model.beginManualIndex(ctx)
+	doTrim := model.SetPressure(platform.MemoryCritical)
+	doTrim(ctx)
+	if model.embed != embed || model.rerank != nil {
+		t.Fatal("critical pressure should keep the manual index embedder and unload the reranker")
+	}
+	embed.done = make(chan struct{})
+	if _, err := model.Embed(ctx, "日落", nil); err == nil {
+		close(embed.done)
+		t.Fatal("ordinary embeddings should remain blocked at critical memory pressure")
+	}
+	values, err := model.embedding(ctx, "", []byte("pixels"), true)
+	close(embed.done)
+	finish()
+	if err != nil || !slices.Equal(values, []float32{1, 0}) {
+		t.Fatalf("manual index embedding should succeed at critical pressure: values=%v err=%v", values, err)
+	}
+	if model.embed != nil {
+		t.Fatal("the embedder should be unloaded once manual indexing ends at critical pressure")
 	}
 }
 

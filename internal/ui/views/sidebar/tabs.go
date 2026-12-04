@@ -10,7 +10,10 @@ func Tabs(a *state.Browser, c *ui.Context, t *ui.Theme) {
 	labels := [...]string{"拍摄时间", "文件夹"}
 	const width = 72
 	tabs := ui.TabsBase(c, &a.SidebarTab, len(labels))
-	tabs.List.Label("照片浏览方式").OnChange(a.ApplyFilters).Children(func() {
+	tabs.List.Label("照片浏览方式").OnChange(func() {
+		a.CancelFolderRename()
+		a.ApplyFilters()
+	}).Children(func() {
 		line := ui.Box(c.Key("underline")).Absolute().Bottom(0).Size(width-14, 2).
 			Radius(1).Background(t.Accent).PassThrough().Transition(theme.SwitchMotion)
 		for i, label := range labels {

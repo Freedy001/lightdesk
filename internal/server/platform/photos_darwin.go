@@ -172,7 +172,7 @@ func photoDate(date objc.ID) time.Time {
 	return time.Unix(int64(seconds), int64(fraction*1e9))
 }
 
-func ReadSystemPhotos(ctx context.Context, album string) (SystemPhotosSnapshot, error) {
+func ReadSystemPhotos(ctx context.Context, album string, includeLibrary bool) (SystemPhotosSnapshot, error) {
 	defer withMediaPool()()
 	if err := ctx.Err(); err != nil {
 		return SystemPhotosSnapshot{}, err
@@ -180,6 +180,8 @@ func ReadSystemPhotos(ctx context.Context, album string) (SystemPhotosSnapshot, 
 	if err := systemPhotosStatus(); err != nil {
 		return SystemPhotosSnapshot{}, err
 	}
+	library := mediaClass("PHPhotoLibrary")
+	fullAccess := photoAuthorizationStatus(library) == photoAuthorized
 	result := SystemPhotosSnapshot{Album: album}
 	collections := mediaClass("PHAssetCollection")
 	var selected objc.ID
@@ -212,22 +214,40 @@ func ReadSystemPhotos(ctx context.Context, album string) (SystemPhotosSnapshot, 
 	}
 
 	assets := mediaClass("PHAsset")
-	var fetched objc.ID
+	var err error
 	if selected != 0 {
-		fetched = mediaSend(assets, "fetchAssetsInAssetCollection:options:", selected, objc.ID(0))
+		fetched := mediaSend(assets, "fetchAssetsInAssetCollection:options:", selected, objc.ID(0))
+		result.Assets, err = readPhotoAssets(ctx, fetched)
+		if err != nil {
+			return SystemPhotosSnapshot{}, err
+		}
 	} else {
 		result.Album = ""
-		fetched = mediaSend(assets, "fetchAssetsWithOptions:", objc.ID(0))
 	}
+	if includeLibrary || selected == 0 {
+		fetched := mediaSend(assets, "fetchAssetsWithOptions:", objc.ID(0))
+		result.LibraryAssets, err = readPhotoAssets(ctx, fetched)
+		if err != nil {
+			return SystemPhotosSnapshot{}, err
+		}
+	}
+	if selected == 0 {
+		result.Assets = result.LibraryAssets
+	}
+	result.Complete = result.LibraryAssets != nil && fullAccess && photoAuthorizationStatus(library) == photoAuthorized
+	return result, systemPhotosStatus()
+}
+
+func readPhotoAssets(ctx context.Context, fetched objc.ID) ([]SystemPhoto, error) {
 	if fetched == 0 {
-		return SystemPhotosSnapshot{}, errors.New("无法读取系统照片图库")
+		return nil, errors.New("无法读取系统照片图库")
 	}
 	count := objc.Send[uint64](fetched, mediaSEL("count"))
-	result.Assets = make([]SystemPhoto, 0, count)
+	assets := make([]SystemPhoto, 0, count)
 	// Drain intermediate Cocoa values in batches on large libraries.
 	for start := uint64(0); start < count; start += 256 {
 		if err := ctx.Err(); err != nil {
-			return SystemPhotosSnapshot{}, err
+			return nil, err
 		}
 		func() {
 			defer withMediaPool()()
@@ -248,11 +268,11 @@ func ReadSystemPhotos(ctx context.Context, album string) (SystemPhotosSnapshot, 
 				if p.Video {
 					p.Duration = objc.Send[float64](asset, mediaSEL("duration"))
 				}
-				result.Assets = append(result.Assets, p)
+				assets = append(assets, p)
 			}
 		}()
 	}
-	return result, systemPhotosStatus()
+	return assets, ctx.Err()
 }
 
 type photoRequestResult struct {

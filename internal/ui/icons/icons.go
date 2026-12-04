@@ -60,10 +60,15 @@ var (
 			`<path d="m4.5 13.8 3.6-4.2 2.9 3.1 2-2.2 2.5 3.3"/>` +
 			`<circle cx="13.2" cy="7.5" r="1.1"/>`,
 	)
-	GalleryLayout = stroke(
+	GalleryAspect = stroke(
 		`<rect x="2.7" y="5.5" width="14.6" height="9" rx="1.7"/>` +
+			`<path d="M10 4 7.6.5h4.8Zm0 12 2.4 3.5H7.6Z" fill="currentColor" stroke="none"/>`,
+	)
+	GallerySquare = stroke(
+		`<rect x="4.5" y="5.5" width="11" height="9" rx="1.7"/>` +
 			`<path d="M10 .5 12.4 4H7.6Zm0 19-2.4-3.5h4.8Z" fill="currentColor" stroke="none"/>`,
 	)
+	GalleryLayout = GalleryAspect
 	Close = stroke(
 		`<path d="M5.2 5.2 14.8 14.8M14.8 5.2 5.2 14.8"/>`,
 	)
@@ -102,5 +107,10 @@ var (
 			`H8.6L8.2 15.7 7.2 15.3 5.6 16.3 3.7 14.4 4.7 12.8 4.3 11.8 2.4 11.4` +
 			`V8.6L4.3 8.2 4.7 7.2 3.7 5.6 5.6 3.7 7.2 4.7 8.2 4.3Z"/>` +
 			`<circle cx="10" cy="10" r="2.6"/>`,
+	)
+	Globe = stroke(
+		`<circle cx="10" cy="10" r="6.8"/>` +
+			`<path d="M10 3.2a10.2 10.2 0 0 1 0 13.6 10.2 10.2 0 0 1 0-13.6"/>` +
+			`<path d="M3.4 10h13.2"/>`,
 	)
 )

@@ -49,31 +49,6 @@ func glassDialogPadded(c *ui.Context, open *bool, width, padTop, padRight, padBo
 	}
 }
 
-func Dialog(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette) {
-	glassDialog(c, &a.ResultsOpen, 490, "复制结果", p, nil, func() {
-		ui.Column(c).FillWidth().Gap(14).Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Gap(10).Children(func() {
-				ui.Box(c).Size(32, 32).Radius(10).Center().
-					Material(glass.Glass{Tint: t.Accent.Alpha(0.22)}).
-					Children(func() {
-						ui.Icon(c, icons.Check).FontSize(15).TextColor(t.Accent)
-					})
-				ui.Text(c, "复制结果").FontSize(18).Bold()
-			})
-			resultText(a, c, t, p)
-			ui.Row(c).Justify(ui.End).Children(func() {
-				closeBtn := ui.ButtonBase(c).Padding(8, 20).Radius(999).Cursor(ui.CursorPointer).Label("关闭").
-					Material(glass.Glass{Tint: p.GlassAccent, Interactive: true}).
-					Shadow(0, 4, 14, 0, t.Accent.Alpha(0.30)).
-					OnClick(func() { a.ResultsOpen = false })
-				closeBtn.Children(func() {
-					ui.Text(c, "关闭").FontSize(12.5).FontWeight(600).TextColor(p.GlassText)
-				})
-			})
-		})
-	})
-}
-
 func NewFolderDialog(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette) {
 	glassDialog(c, &a.NewFolderOpen, 420, "新建文件夹", p, a.CancelNewFolder, func() {
 		parentName := filepath.Base(a.NewFolderParent)
@@ -120,12 +95,5 @@ func NewFolderDialog(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palet
 				})
 			})
 		})
-	})
-}
-
-func resultText(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette) {
-	ui.Scroll(c).FillWidth().MaxHeight(180).Shrink(1).Padding(12).Radius(14).
-		Background(p.PillBg).Border(1, p.CardBorder).Children(func() {
-		ui.Text(c, a.CopyResult).FontSize(13).Selectable()
 	})
 }
