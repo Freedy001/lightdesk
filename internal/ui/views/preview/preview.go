@@ -137,7 +137,9 @@ func Dialog(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette) {
 		showBottomChrome := !a.Preview.Pure || wakeBottom || a.Preview.FilmstripOpen
 
 		root.Children(func() {
-			if photo.IsVideo() {
+			if a.Cull.Review.Active && a.Cull.Review.CompareMode && len(a.Cull.Review.PhotoIndices) > 1 && !photo.IsVideo() {
+				compareStage(a, c, t, p, s, w, h)
+			} else if photo.IsVideo() {
 				videoStage(a, c, t, p, s)
 				if a.Preview.Pure && showBottomChrome {
 					ui.Box(c.Key("video-scroll-edge-bottom")).Absolute().Bottom(0).Left(0).Right(0).Height(62).PassThrough().
@@ -170,26 +172,49 @@ func Dialog(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette) {
 func registerShortcuts(a *state.Browser, c *ui.Context, p theme.Palette, isVideo bool) {
 	c.OnWindowShortcut(0, ui.KeyLeft, func() { a.StepPreview(-1) })
 	c.OnWindowShortcut(0, ui.KeyRight, func() { a.StepPreview(1) })
+	toggleSel := func() {
+		if a.Cull.Review.Active {
+			a.ToggleReviewSelection(c.Now())
+		} else {
+			a.TogglePreviewSelection(c.Now())
+		}
+	}
 	for _, mods := range []ui.Modifiers{0, ui.Shift} {
-		c.OnWindowShortcut(mods, ui.KeyS, func() { a.TogglePreviewSelection(c.Now()) })
+		c.OnWindowShortcut(mods, ui.KeyS, toggleSel)
 		c.OnWindowShortcut(mods, ui.KeyH, func() { a.SetPreviewPure(!a.Preview.Pure, c.Now()) })
 		c.OnWindowShortcut(mods, ui.KeyI, func() { a.SetPreviewMetaOpen(!a.Preview.MetaOpen) })
 		c.OnWindowShortcut(mods, ui.KeyG, func() { a.SetPreviewFilmstripOpen(!a.Preview.FilmstripOpen) })
+	}
+	if a.Cull.Review.Active {
+		for _, mods := range []ui.Modifiers{0, ui.Shift} {
+			c.OnWindowShortcut(mods, ui.KeyX, toggleSel)
+			c.OnWindowShortcut(mods, ui.KeyC, a.ToggleBurstCompareMode)
+			c.OnWindowShortcut(mods, ui.KeyB, func() { a.PromoteCandidateToBase(c.Now()) })
+		}
+		c.OnWindowShortcut(0, ui.Key1, func() { a.SetBurstCompareFocus(true) })
+		c.OnWindowShortcut(0, ui.Key2, func() { a.SetBurstCompareFocus(false) })
+		c.OnWindowShortcut(0, ui.KeyBracketLeft, func() { a.StepBurstGroup(-1) })
+		c.OnWindowShortcut(0, ui.KeyBracketRight, func() { a.StepBurstGroup(1) })
 	}
 	if isVideo {
 		c.OnWindowShortcut(0, ui.KeySpace, a.ToggleVideoPlayback)
 	} else {
 		for _, mods := range []ui.Modifiers{0, ui.Shift} {
 			c.OnWindowShortcut(mods, ui.KeyEqual, func() { a.StepPreviewZoom(1.25) })
+			c.OnWindowShortcut(mods, ui.KeyZ, func() {
+				sw, sh := a.Preview.StageW, a.Preview.StageH
+				if sw <= 0 || sh <= 0 {
+					sw, sh = c.Size()
+				}
+				a.TogglePreviewZoom(sw/2, sh/2, sw, sh)
+			})
 		}
 		c.OnWindowShortcut(0, ui.KeyMinus, func() { a.StepPreviewZoom(1 / 1.25) })
 		c.OnWindowShortcut(0, ui.Key0, a.ResetPreviewView)
 		c.OnWindowShortcut(0, ui.KeySpace, a.ClosePreview)
 	}
 	for _, mods := range []ui.Modifiers{ui.Super, ui.Ctrl} {
-		if !a.SystemPhotos.Active {
-			c.OnWindowShortcut(mods, ui.KeyC, func() { a.CopySelectionToClipboard(c) })
-		}
+		c.OnWindowShortcut(mods, ui.KeyC, func() { a.CopySelectionToClipboard(c) })
 		c.OnWindowShortcut(mods|ui.Shift, ui.KeyD, func() { a.ToggleTheme(p.Dark) })
 	}
 }

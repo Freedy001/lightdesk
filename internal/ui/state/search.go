@@ -19,6 +19,7 @@ import (
 const (
 	SearchTabLocal = iota
 	SearchTabRemote
+	SearchTabCull
 	SearchTabEnv
 )
 
@@ -1565,6 +1566,7 @@ func (a *Browser) setSearchResults(photos []server.Photo, preserve bool) {
 		}
 	}
 	a.Filtered = order
+	a.RebuildBurstGroups()
 	if !preserve {
 		a.Gallery.Drag = nil
 		a.ClosePreview()

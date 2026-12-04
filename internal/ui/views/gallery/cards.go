@@ -3,6 +3,7 @@ package gallery
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -63,9 +64,20 @@ func placeholderCard(c *ui.Context, p theme.Palette, bounds ui.Rect, square bool
 }
 
 func photoCard(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, pos int, bounds ui.Rect) {
-	i := a.Filtered[pos]
+	item, ok := a.GalleryItemAt(pos)
+	if !ok {
+		return
+	}
+	i := item.PhotoIdx
 	photo := a.Photos[i]
-	selected := a.IsSelected(i)
+	burst := item.Burst
+	isMultiBurst := burst != nil && len(burst.PhotoIndices) > 1
+	isCollapsedBurst := isMultiBurst && item.Collapsed
+	pickedInBurst := 0
+	if isMultiBurst {
+		pickedInBurst = a.GroupPickedCount(burst)
+	}
+	selected := a.IsSelected(i) || (isCollapsedBurst && pickedInBurst > 0)
 	square := a.Gallery.CompactSquares
 	taken := photo.Taken[:min(16, len(photo.Taken))]
 	if photo.DateSource == "文件修改时间" {
@@ -77,10 +89,20 @@ func photoCard(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, po
 	}
 	shortMetadata := bounds.W < 164
 
+	if isCollapsedBurst && !square {
+		// Subtle stacked paper tabs behind collapsed burst cards.
+		ui.Box(c.Key("stack-back-2-"+burst.ID)).Absolute().
+			Left(bounds.X+14).Top(bounds.Y-6).Size(max(12, bounds.W-28), 8).
+			Radius(6).Background(p.SurfaceMuted).Border(1, p.CardBorder).Opacity(0.75).PassThrough()
+		ui.Box(c.Key("stack-back-1-"+burst.ID)).Absolute().
+			Left(bounds.X+7).Top(bounds.Y-3).Size(max(12, bounds.W-14), 8).
+			Radius(8).Background(p.CardHoverBg).Border(1, p.CardBorder).Opacity(0.92).PassThrough()
+	}
+
 	card := ui.Column(c.Key(photo.ID)).Absolute().Left(bounds.X).Top(bounds.Y).
 		Size(bounds.W, bounds.H).Clip().
 		Cursor(ui.CursorPointer).
-		Role(ui.RoleListItem).Label(photo.Name).PositionInSet(pos+1, len(a.Filtered)).
+		Role(ui.RoleListItem).Label(photo.Name).PositionInSet(pos+1, a.GalleryItemCount()).
 		AccessSelected(selected).
 		OnClick(func() { a.SelectPhoto(pos, 0) })
 	if square || shortMetadata {
@@ -89,6 +111,9 @@ func photoCard(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, po
 			if field != "" {
 				info = append(info, field)
 			}
+		}
+		if isCollapsedBurst {
+			info = append(info, fmt.Sprintf("%d 张连拍", len(burst.PhotoIndices)))
 		}
 		card.Tooltip(strings.Join(info, " · "))
 	}
@@ -103,13 +128,33 @@ func photoCard(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, po
 			copyLabel = fmt.Sprintf("复制 (%d 张)", n)
 			deleteLabel = fmt.Sprintf("删除 (%d 张)", n)
 		}
+		if isMultiBurst {
+			if m.Item("进入连拍对比选片").Chosen() {
+				a.OpenBurstReview(burst.ID, -1)
+			}
+			expandLabel := "展开此连拍组"
+			if !item.Collapsed {
+				expandLabel = "收起此连拍组"
+			}
+			if m.Item(expandLabel).Chosen() {
+				a.ToggleExpandBurstGroup(burst.ID)
+			}
+			if m.Item("仅选中本组推荐帧").Chosen() {
+				a.PickBurstRecommendedOnly(burst.ID)
+			}
+			m.Separator()
+		}
 		openLabel := "预览照片"
 		if photo.IsVideo() {
 			openLabel = "播放视频"
 		}
 		if m.Item(openLabel).Chosen() {
 			a.Preview.Dir = 0
-			a.OpenPreview(i, pos)
+			filteredPos := slices.Index(a.Filtered, i)
+			if filteredPos < 0 {
+				filteredPos = pos
+			}
+			a.OpenPreview(i, filteredPos)
 		}
 		if !photo.IsVideo() && !a.SystemPhotos.Active {
 			if m.Item("查找相似图片").Chosen() {
@@ -236,6 +281,38 @@ func photoCard(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, po
 					Padding(3, 5).Radius(5).Background(ui.RGBA(0, 0, 0, 0.72)).PassThrough().Children(func() {
 					ui.Icon(c, icons.Play).FontSize(10).TextColor(ui.Hex("#FFFFFF"))
 					ui.Text(c, format.Duration(photo.Duration)).FontSize(10).TextColor(ui.Hex("#FFFFFF")).SingleLine()
+				})
+			}
+			if isCollapsedBurst {
+				badgeBg := ui.RGBA(18, 18, 22, 0.76)
+				badgeLabel := fmt.Sprintf("%d 张", len(burst.PhotoIndices))
+				if pickedInBurst > 0 {
+					badgeBg = p.Cobalt.Alpha(0.92)
+					badgeLabel = fmt.Sprintf("✓ %d/%d", pickedInBurst, len(burst.PhotoIndices))
+				}
+				badge := ui.ButtonBase(c.Key("burst-badge-"+burst.ID)).Absolute().Right(6).Top(6).
+					Padding(2.5, 7).Radius(999).AlignItems(ui.Center).Gap(4).
+					Cursor(ui.CursorPointer).Background(badgeBg).
+					Border(1, ui.RGBA(255, 255, 255, 0.24)).
+					Label("展开连拍组").Tooltip("点击展开连拍组，双击卡片进入对比选片").
+					OnClick(func() { a.ToggleExpandBurstGroup(burst.ID) })
+				badge.Children(func() {
+					if pickedInBurst == 0 {
+						ui.Icon(c, icons.BurstOn).FontSize(11).TextColor(ui.Hex("#FFFFFF"))
+					}
+					ui.Text(c, badgeLabel).FontSize(10.5).FontWeight(650).TextColor(ui.Hex("#FFFFFF")).SingleLine().
+						ContentTransition(ui.ContentTransition{Numeric: true})
+				})
+			} else if isMultiBurst {
+				ui.Box(c).Absolute().Right(6).Top(6).Padding(2, 6).Radius(999).PassThrough().
+					Background(ui.RGBA(18, 18, 22, 0.68)).Border(1, ui.RGBA(255, 255, 255, 0.18)).Children(func() {
+					ui.Text(c, "连拍").FontSize(9.5).FontWeight(600).TextColor(ui.Hex("#FFFFFF")).SingleLine()
+				})
+			}
+			if isMultiBurst && a.Cull.Config.AutoRecommend && burst.RecommendedID == photo.ID {
+				ui.Box(c).Absolute().Left(6).Bottom(6).Padding(2, 6).Radius(6).PassThrough().
+					Background(ui.RGBA(18, 18, 22, 0.76)).Border(1, p.Amber.Alpha(0.45)).Children(func() {
+					ui.Text(c, "★ 推荐").FontSize(9.5).FontWeight(600).TextColor(ui.Hex("#FFE3A8")).SingleLine()
 				})
 			}
 		})

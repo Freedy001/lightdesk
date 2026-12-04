@@ -34,12 +34,16 @@ func loupeDock(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, s 
 		dock.Children(func() {
 			// Cluster 1: Stepper + Clickable Counter (opens Mini-Filmstrip)
 			ui.Row(c).AlignItems(ui.Center).Gap(1).Children(func() {
-				prevDis := a.Preview.At <= 0
+				curAt, totalCount := a.Preview.At, len(a.Filtered)
+				if a.Cull.Review.Active {
+					curAt, totalCount = a.Cull.Review.ActiveFrame, len(a.Cull.Review.PhotoIndices)
+				}
+				prevDis := curAt <= 0
 				dockIconBtn(c, t, s, "dock-prev", icons.ChevronLeft, "上一张", "上一张 (←)", prevDis, func() {
 					a.StepPreview(-1)
 				})
 
-				if a.Preview.At >= 0 && len(a.Filtered) > 0 {
+				if curAt >= 0 && totalCount > 0 {
 					counterTip := "胶片条 (G)"
 					if a.Preview.FilmstripOpen {
 						counterTip = ""
@@ -56,17 +60,17 @@ func loupeDock(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, s 
 						bg = s.glassHover
 					}
 					counter.Background(bg).Transition(theme.ColorEase).Children(func() {
-						ui.Text(c, fmt.Sprint(a.Preview.At+1)).FontSize(12).FontWeight(600).
+						ui.Text(c, fmt.Sprint(curAt+1)).FontSize(12).FontWeight(600).
 							TextColor(t.Text).SingleLine().
 							ContentTransition(ui.ContentTransition{Numeric: true})
 						ui.Text(c, "/").FontSize(12).FontWeight(400).TextColor(t.TextMuted).SingleLine()
-						ui.Text(c, fmt.Sprint(len(a.Filtered))).FontSize(12).FontWeight(600).
+						ui.Text(c, fmt.Sprint(totalCount)).FontSize(12).FontWeight(600).
 							TextColor(t.Text).SingleLine().
 							ContentTransition(ui.ContentTransition{Numeric: true})
 					})
 				}
 
-				nextDis := a.Preview.At < 0 || a.Preview.At+1 >= len(a.Filtered)
+				nextDis := curAt < 0 || curAt+1 >= totalCount
 				dockIconBtn(c, t, s, "dock-next", icons.ChevronRight, "下一张", "下一张 (→)", nextDis, func() {
 					a.StepPreview(1)
 				})
@@ -245,7 +249,11 @@ func dockVideoGroup(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palett
 }
 
 func dockSelectButton(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, s loupeStyle) {
-	selected := a.IsSelected(a.Preview.Photo)
+	targetIdx := a.Preview.Photo
+	if a.Cull.Review.Active {
+		targetIdx = a.FocusedReviewPhotoIdx()
+	}
+	selected := a.IsSelected(targetIdx)
 	selCount := len(a.Selected)
 	label := "选择"
 	if selected {
@@ -256,7 +264,13 @@ func dockSelectButton(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Pale
 		AlignItems(ui.Center).Gap(5).Shrink(0).Cursor(ui.CursorPointer).
 		Label(label).Tooltip("选择 / 取消选择 (S)").
 		AccessSelected(selected).
-		OnClick(func() { a.TogglePreviewSelection(c.Now()) })
+		OnClick(func() {
+			if a.Cull.Review.Active {
+				a.ToggleReviewSelection(c.Now())
+			} else {
+				a.TogglePreviewSelection(c.Now())
+			}
+		})
 
 	pose := ui.Pose{}
 	if btn.Pressed() {
@@ -329,6 +343,41 @@ func filmstripWindow(cur, total int, winW float32) (start, end int) {
 }
 
 func filmstripDrawer(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, s loupeStyle, anchor ui.Element, winW float32) {
+	if a.Cull.Review.Active {
+		if !a.Preview.FilmstripOpen || a.Preview.Pure {
+			return
+		}
+		ui.Row(c.Key("burst-filmstrip-wrap")).Absolute().Left(16).Right(16).Bottom(54).
+			Justify(ui.Center).AlignItems(ui.Center).PassThrough().Children(func() {
+			panel := ui.Box(c.Key("burst-filmstrip-panel")).Padding(5).Radius(14).
+				Material(glass.Glass{Tint: s.glassTint}).
+				Border(1, s.glassBorder).
+				InsetShadow(0, 1, 0, 0, s.glassSpecular).
+				Shadow(0, 12, 30, 0, s.glassShadow).
+				Role(ui.RoleList).Label("快速切换照片")
+			panel.HandleInput(func(ev ui.InputEvent) bool {
+				if ev.Kind == ui.InputScroll && !ev.Momentum {
+					delta := ev.DX
+					if delta == 0 {
+						delta = ev.DY
+					}
+					if delta > 8 {
+						a.StepPreview(1)
+						return true
+					}
+					if delta < -8 {
+						a.StepPreview(-1)
+						return true
+					}
+				}
+				return false
+			})
+			panel.Children(func() {
+				filmstripThumbRow(a, c, t, p, winW)
+			})
+		})
+		return
+	}
 	ui.PopoverBase(c, anchor, &a.Preview.FilmstripOpen, func(panel ui.Element) {
 		entered := ui.Local(panel, "filmstrip-entered", func() bool { return false })
 		pose := ui.Pose{}
@@ -363,27 +412,59 @@ func filmstripDrawer(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palet
 			return false
 		})
 
-		start, end := filmstripWindow(a.Preview.At, len(a.Filtered), winW)
+		filmstripThumbRow(a, c, t, p, winW)
+	})
+}
+
+func filmstripThumbRow(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, winW float32) {
+	stripList := a.Filtered
+		curIdx := a.Preview.At
+		inBurst := a.Cull.Review.Active && len(a.Cull.Review.PhotoIndices) > 0
+		var burstGroupID, recID string
+		if inBurst {
+			stripList = a.Cull.Review.PhotoIndices
+			curIdx = a.Cull.Review.ActiveFrame
+			burstGroupID = a.Cull.Review.GroupID
+			if g := a.BurstGroupByID(burstGroupID); g != nil {
+				recID = g.RecommendedID
+			}
+		}
+
+		start, end := filmstripWindow(curIdx, len(stripList), winW)
 		indices := make([]int, 0, end-start)
 		for pos := start; pos < end; pos++ {
-			indices = append(indices, a.Filtered[pos])
+			indices = append(indices, stripList[pos])
 		}
 		a.RequestFilmstripThumbnails(indices)
 
 		ui.Row(c).AlignItems(ui.Center).Gap(5).Children(func() {
 			for pos := start; pos < end; pos++ {
-				photoIdx := a.Filtered[pos]
+				photoIdx := stripList[pos]
 				itemPhoto := a.Photos[photoIdx]
-				isCurrent := pos == a.Preview.At
+				isCurrent := pos == curIdx
+				isBase := inBurst && a.Cull.Review.CompareMode && pos == a.Cull.Review.BaseFrame
+				isRec := inBurst && recID != "" && itemPhoto.ID == recID
 				isSelected := a.IsSelected(photoIdx)
 				targetPos := pos
 
-				thumb := ui.ButtonBase(c.Key(itemPhoto.ID)).Size(52, 36).Radius(8).Clip().Shrink(0).
+				tip := itemPhoto.Name + " (" + itemPhoto.Kind + ")"
+				if inBurst {
+					if reason := a.FrameReason(burstGroupID, itemPhoto.ID); reason != "" {
+						tip += " · " + reason
+					}
+				}
+				thumb := ui.ButtonBase(c.Key(itemPhoto.ID)).Size(56, 38).Radius(8).Clip().Shrink(0).
 					Cursor(ui.CursorPointer).Background(p.PhotoBg).
 					Role(ui.RoleListItem).Label(itemPhoto.Name).
-					Tooltip(itemPhoto.Name + " (" + itemPhoto.Kind + ")").
+					Tooltip(tip).
 					AccessSelected(isCurrent).
-					OnClick(func() { a.JumpPreview(targetPos) })
+					OnClick(func() {
+						if inBurst {
+							a.JumpBurstFrame(targetPos)
+						} else {
+							a.JumpPreview(targetPos)
+						}
+					})
 
 				bdr := ui.Transparent
 				op := float32(0.68)
@@ -391,6 +472,9 @@ func filmstripDrawer(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palet
 				if isCurrent {
 					bdr = t.Text
 					op = 1.0
+				} else if isBase {
+					bdr = p.Amber
+					op = 0.94
 				} else if thumb.Hovered() {
 					op = 0.94
 					thumbPose = ui.Pose{Y: -1}
@@ -410,6 +494,25 @@ func filmstripDrawer(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palet
 								Background(p.Cobalt).
 								Border(1.5, ui.RGBA(255, 255, 255, 0.90))
 						}
+						if isRec {
+							ui.Box(c).Absolute().Left(3).Top(3).Padding(0, 3).Radius(4).PassThrough().
+								Background(ui.RGBA(18, 18, 22, 0.78)).Children(func() {
+								ui.Text(c, "★").FontSize(8.5).TextColor(p.Amber).SingleLine()
+							})
+						}
+						if inBurst {
+							if sharp, ok := a.FrameSharpness(itemPhoto.ID); ok {
+								barCol := p.Emerald
+								if sharp < 55 {
+									barCol = t.Danger
+								} else if sharp < 78 {
+									barCol = p.Amber
+								}
+								wFrac := max(float32(0.15), min(float32(1.0), float32(sharp/100)))
+								ui.Box(c).Absolute().Left(0).Bottom(0).Height(2.5).Width(56*wFrac).PassThrough().
+									Background(barCol)
+							}
+						}
 						if itemPhoto.IsVideo() {
 							ui.Box(c).Absolute().Left(3).Bottom(3).Size(13, 13).Radius(4).Center().PassThrough().
 								Background(ui.RGBA(0, 0, 0, 0.64)).Children(func() {
@@ -419,5 +522,4 @@ func filmstripDrawer(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palet
 					})
 			}
 		})
-	})
 }

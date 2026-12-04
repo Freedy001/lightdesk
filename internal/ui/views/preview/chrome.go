@@ -82,6 +82,59 @@ func topChrome(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, s 
 	// Anchored downward EXIF / File Metadata Popover below the Time Capsule.
 	metaPopover(a, c, t, p, s, photo, capsule, winW)
 
+	// Top-left Burst Review controls (group stepper + Single/Compare toggle).
+	if a.Cull.Review.Active {
+		r := &a.Cull.Review
+		ui.Row(c.Key("burst-review-top")).Absolute().Top(10).Left(max(bar.Left+10, 14)).
+			Height(30).Padding(2, 6).Radius(999).AlignItems(ui.Center).Gap(4).
+			IgnoreInput(!showTop).
+			Material(glass.Glass{Style: glass.Clear, Tint: s.chromeTint}).
+			Border(1, s.glassBorder).
+			Shadow(0, 4, 16, 0, s.glassShadow).
+			AnimatePose(topPose, ui.Snappy).Children(func() {
+			prevBtn := ui.ButtonBase(c.Key("burst-prev-group")).Size(24, 24).Radius(999).Center().
+				Cursor(ui.CursorPointer).Disabled(r.GroupIndex <= 0).Label("上一组").Tooltip("上一组连拍 ([)").
+				OnClick(func() { a.StepBurstGroup(-1) })
+			prevBtn.Children(func() {
+				col := t.Text
+				if r.GroupIndex <= 0 {
+					col = s.inkDisabled
+				}
+				ui.Icon(c, icons.ChevronLeft).FontSize(12).TextColor(col)
+			})
+			ui.Text(c, fmt.Sprintf("第 %d/%d 组", r.GroupIndex+1, max(1, r.GroupCount))).
+				FontSize(11.5).FontWeight(600).TextColor(t.Text).SingleLine()
+			nextBtn := ui.ButtonBase(c.Key("burst-next-group")).Size(24, 24).Radius(999).Center().
+				Cursor(ui.CursorPointer).Disabled(r.GroupIndex+1 >= r.GroupCount).Label("下一组").Tooltip("下一组连拍 (])").
+				OnClick(func() { a.StepBurstGroup(1) })
+			nextBtn.Children(func() {
+				col := t.Text
+				if r.GroupIndex+1 >= r.GroupCount {
+					col = s.inkDisabled
+				}
+				ui.Icon(c, icons.ChevronRight).FontSize(12).TextColor(col)
+			})
+
+			ui.Box(c).Size(1, 14).Background(p.HairlineStrong)
+
+			cmpLabel := "双图对比"
+			cmpBg := ui.Transparent
+			cmpFg := t.Text
+			if r.CompareMode {
+				cmpBg = s.cobaltSoft
+				cmpFg = s.cobaltInk
+			}
+			cmpBtn := ui.ButtonBase(c.Key("burst-compare-toggle")).Height(24).Padding(0, 8).Radius(999).
+				AlignItems(ui.Center).Cursor(ui.CursorPointer).
+				Label(cmpLabel).Tooltip("切换单图 / 双图同步对比 (C)").
+				AccessSelected(r.CompareMode).
+				OnClick(a.ToggleBurstCompareMode)
+			cmpBtn.Background(cmpBg).Children(func() {
+				ui.Text(c, cmpLabel).FontSize(11).FontWeight(600).TextColor(cmpFg).SingleLine()
+			})
+		})
+	}
+
 	// Top-right minimal 30px Orb Pair: Pure Fullscreen + Close.
 	orbs := ui.Row(c.Key("top-right-orbs")).Absolute().Top(10).Right(max(bar.Right+10, 14)).
 		AlignItems(ui.Center).Gap(6).

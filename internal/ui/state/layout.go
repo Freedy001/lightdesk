@@ -23,10 +23,14 @@ type Layout struct {
 }
 
 func (a *Browser) GalleryTopInset() float32 {
+	top := float32(TopBarHeight)
 	if len(a.Warnings) > 0 {
-		return galleryTopWithWarn
+		top = galleryTopWithWarn
 	}
-	return TopBarHeight
+	if a.BurstModeActive() {
+		top += 42
+	}
+	return top
 }
 
 func (a *Browser) GridLayout(width, topInset float32) Layout {

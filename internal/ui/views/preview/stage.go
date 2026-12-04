@@ -123,6 +123,176 @@ func photoStage(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, s
 	})
 }
 
+func compareStage(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, s loupeStyle, stageW, stageH float32) {
+	r := &a.Cull.Review
+	if !r.Active || len(r.PhotoIndices) < 2 {
+		return
+	}
+	baseIdx := r.PhotoIndices[max(0, min(len(r.PhotoIndices)-1, r.BaseFrame))]
+	candIdx := r.PhotoIndices[max(0, min(len(r.PhotoIndices)-1, r.ActiveFrame))]
+	basePhoto := a.Photos[baseIdx]
+	candPhoto := a.Photos[candIdx]
+
+	topPad := float32(52)
+	bottomPad := float32(114)
+	if !a.Preview.FilmstripOpen {
+		bottomPad = 60
+	}
+	if a.Preview.Pure {
+		topPad, bottomPad = 12, 12
+	}
+
+	ui.Row(c.Key("compare-stage")).Absolute().Top(topPad).Left(16).Right(16).Bottom(bottomPad).
+		Gap(12).AlignItems(ui.Stretch).Children(func() {
+		comparePane(a, c, t, p, s, "compare-left", baseIdx, basePhoto, a.ReviewBaseBitmap(), true, r.FocusLeft, stageW/2, stageH-topPad-bottomPad)
+		comparePane(a, c, t, p, s, "compare-right", candIdx, candPhoto, a.PreviewBitmap(), false, !r.FocusLeft, stageW/2, stageH-topPad-bottomPad)
+	})
+}
+
+func comparePane(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, s loupeStyle, key string, photoIdx int, photo server.Photo, bmp *ui.Bitmap, isBase, focused bool, paneW, paneH float32) {
+	picked := a.IsSelected(photoIdx)
+	borderCol := s.glassBorder
+	if focused {
+		borderCol = p.Cobalt
+	}
+	pane := ui.Column(c.Key(key)).Grow(1).MinWidth(0).FillHeight().Radius(12).Clip().
+		Background(p.PhotoBg).Border(2, borderCol)
+
+	pane.Children(func() {
+		cursor := ui.CursorDefault
+		if a.Preview.Panning {
+			cursor = ui.CursorGrabbing
+		} else if a.Preview.Zoom > state.PreviewMinZoom+0.001 {
+			cursor = ui.CursorGrab
+		}
+		vp := ui.Box(c.Key(key+"-vp")).FillWidth().Grow(1).MinHeight(0).Clip().Cursor(cursor)
+		vp.HandleInput(func(ev ui.InputEvent) bool {
+			sw, sh := max(paneW, 1), max(paneH-36, 1)
+			switch ev.Kind {
+			case ui.InputScroll:
+				if ev.Momentum || ev.DY == 0 {
+					return true
+				}
+				factor := float32(math.Exp(-float64(ev.DY) * 0.0045))
+				factor = max(float32(0.5), min(float32(2.0), factor))
+				a.ZoomPreviewAt(factor, ev.X, ev.Y, sw, sh)
+				return true
+			case ui.InputZoom:
+				if ev.Scale > 0 {
+					a.ZoomPreviewAt(ev.Scale, ev.X, ev.Y, sw, sh)
+				}
+				return true
+			case ui.InputPointerDown:
+				if ev.Button != 0 {
+					return false
+				}
+				a.SetBurstCompareFocus(isBase)
+				if ev.Clicks >= 2 {
+					a.EndPreviewPan(false)
+					a.TogglePreviewZoom(ev.X, ev.Y, sw, sh)
+					return true
+				}
+				a.StartPreviewPan(ev.X, ev.Y)
+				return true
+			case ui.InputPointerMove:
+				if a.Preview.Panning {
+					a.MovePreviewPan(ev.X, ev.Y, sw, sh)
+					return true
+				}
+				return false
+			case ui.InputPointerUp:
+				if a.Preview.Panning {
+					a.EndPreviewPan(ev.Canceled)
+					return true
+				}
+				return ev.Button == 0
+			default:
+				return false
+			}
+		})
+		vp.Draw(func(painter *ui.Painter, rect ui.Rect) {
+			a.Preview.StageW, a.Preview.StageH = rect.W, rect.H
+			if bmp == nil {
+				return
+			}
+			a.ClampPreviewPan(rect.W, rect.H)
+			local := a.PreviewImageRect(rect.W, rect.H, bmp)
+			dst := ui.Rect{
+				X: rect.X + local.X,
+				Y: rect.Y + local.Y,
+				W: local.W,
+				H: local.H,
+			}
+			painter.Clip(rect, 0, func() {
+				painter.Image(bmp, dst, ui.Contain)
+			})
+		})
+		vp.Children(func() {
+			if bmp == nil {
+				previewLoading(a, c, t, s, "正在加载…", false)
+			}
+			roleText := "候选"
+			roleFg := ui.Hex("#FFFFFF")
+			roleBdr := ui.RGBA(255, 255, 255, 0.22)
+			if isBase {
+				roleText = "基准"
+				roleFg = ui.Hex("#FFE3A8")
+				roleBdr = p.Amber.Alpha(0.55)
+			}
+			ui.Row(c).Absolute().Top(8).Left(8).Padding(3, 9).Radius(999).PassThrough().
+				Background(ui.RGBA(16, 16, 20, 0.76)).Border(1, roleBdr).Children(func() {
+				ui.Text(c, roleText).FontSize(11).FontWeight(650).TextColor(roleFg).SingleLine()
+			})
+			if picked {
+				ui.Row(c).Absolute().Top(8).Right(8).Padding(3, 9).Radius(999).PassThrough().
+					Background(p.Cobalt.Alpha(0.92)).Children(func() {
+					ui.Text(c, "✓ 已选").FontSize(11).FontWeight(650).TextColor(ui.Hex("#FFFFFF")).SingleLine()
+				})
+			}
+		})
+
+		// Caption strip under each compare pane
+		reason := a.FrameReason(a.Cull.Review.GroupID, photo.ID)
+		ui.Row(c.Key(key+"-cap")).FillWidth().Height(36).Padding(0, 10).AlignItems(ui.Center).Gap(8).
+			Background(t.Surface).Border(1, p.Hairline).Children(func() {
+			ui.Text(c, photo.Name).FontSize(11.5).FontWeight(600).TextColor(t.Text).
+				SingleLine().Shrink(1).MinWidth(0).TruncateMiddle()
+			if reason != "" {
+				ui.Box(c).Padding(2, 7).Radius(6).Background(p.AmberSoft).Shrink(0).Children(func() {
+					ui.Text(c, reason).FontSize(10.5).FontWeight(550).TextColor(p.Amber).SingleLine()
+				})
+			}
+			ui.Box(c).Grow(1)
+			if !isBase && a.Cull.Review.ActiveFrame != a.Cull.Review.BaseFrame {
+				prom := ui.ButtonBase(c.Key(key+"-promote")).Height(24).Padding(0, 8).Radius(6).
+					AlignItems(ui.Center).Shrink(0).Cursor(ui.CursorPointer).Label("设为基准").
+					Tooltip("将候选帧设为新基准 (B)").
+					OnClick(func() { a.PromoteCandidateToBase(c.Now()) })
+				prom.Background(p.SurfaceHover).Border(1, p.HairlineStrong).Children(func() {
+					ui.Text(c, "设为基准 (B)").FontSize(10.5).FontWeight(550).TextColor(t.Text).SingleLine()
+				})
+			}
+			pickLabel := "选中"
+			pickBg := p.SurfaceHover
+			pickFg := t.Text
+			if picked {
+				pickLabel = "✓ 已选"
+				pickBg = p.Cobalt
+				pickFg = ui.Hex("#FFFFFF")
+			}
+			pickBtn := ui.ButtonBase(c.Key(key+"-pick")).Height(24).Padding(0, 9).Radius(6).
+				AlignItems(ui.Center).Shrink(0).Cursor(ui.CursorPointer).Label(pickLabel).
+				OnClick(func() {
+					a.SetBurstCompareFocus(isBase)
+					a.ToggleReviewSelection(c.Now())
+				})
+			pickBtn.Background(pickBg).Children(func() {
+				ui.Text(c, pickLabel).FontSize(10.5).FontWeight(600).TextColor(pickFg).SingleLine()
+			})
+		})
+	})
+}
+
 func animatedFitRect(stageW, stageH float32, bmp *ui.Bitmap, top, bottom, side float32) ui.Rect {
 	if bmp == nil || stageW <= 0 || stageH <= 0 {
 		return ui.Rect{}

@@ -165,6 +165,7 @@ type Browser struct {
 
 	SystemPhotos   SystemPhotosState
 	Search         PhotoSearch
+	Cull           CullState
 	localWatch     localWatchState
 	SidebarTab     int
 	Folders        *FolderNavigation
@@ -215,6 +216,7 @@ func New(ctx context.Context, lib *server.Library) *Browser {
 		Ctx:       ctx,
 		Lib:       lib,
 		Search:    newPhotoSearch(lib),
+		Cull:      newCullState(),
 		Exiftool:  server.Exiftool() != "",
 		TileWidth: 190,
 		Order:     "最新优先",

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"lightdesk/internal/cull"
 	"lightdesk/internal/search"
 	"lightdesk/internal/ui/format"
 	"lightdesk/internal/ui/icons"
@@ -114,6 +115,13 @@ func settingsTabItems(st sheetStyle) []settingsTabItem {
 			subtitle:   "连接本机 Ollama 或兼容 OpenAI / Rerank 的外部推理服务",
 			icon:       icons.Globe,
 			badgeColor: st.violet,
+		},
+		{
+			id:         state.SearchTabCull,
+			label:      "选片",
+			subtitle:   "调整连拍相似画面分组灵敏度与默认对比偏好",
+			icon:       icons.BurstOn,
+			badgeColor: st.amber,
 		},
 		{
 			id:         state.SearchTabEnv,
@@ -230,6 +238,8 @@ func SearchDialog(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette)
 											switch s.DialogTab {
 											case state.SearchTabRemote:
 												remoteServiceTab(a, c, st)
+											case state.SearchTabCull:
+												cullSettingsTab(a, c, st)
 											case state.SearchTabEnv:
 												environmentTab(a, c, st)
 											default:
@@ -1027,6 +1037,112 @@ func remoteServiceTab(a *state.Browser, c *ui.Context, st sheetStyle) {
 		note = "公网服务地址：建库与搜索会将最长边 512px 的压缩图与查询描述发往该服务商，请确认隐私策略。"
 	}
 	ui.Text(c, note).FontSize(11.5).TextColor(st.textMuted)
+}
+
+func cullSettingsTab(a *state.Browser, c *ui.Context, st sheetStyle) {
+	cfg := a.Cull.Config
+	cfg.Normalize()
+	hamming := cfg.MaxHammingDistance()
+
+	ui.Column(c).FillWidth().Gap(14).Children(func() {
+		// Grouping presets + custom Hamming distance slider (no time-window cutoff)
+		ui.Column(c).FillWidth().Padding(14, 16).Radius(12).Gap(12).
+			Background(st.surfaceMuted).Border(1, st.divider).Children(func() {
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
+				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+					ui.Text(c, "相似画面分组规则").FontSize(13.5).FontWeight(600).TextColor(st.textPrimary).SingleLine()
+					ui.Text(c, fmt.Sprintf("按顺序比较相邻照片，汉明码距离 ≤ %d / 64 即自动叠放成组（不限拍摄时间间隔）", hamming)).
+						FontSize(12).TextColor(st.textMuted).SingleLine().TruncateMiddle()
+				})
+				if cfg.Sensitivity == cull.SensitivityCustom {
+					ui.Box(c).Padding(2.5, 8).Radius(999).Background(st.cobalt.Alpha(0.14)).Shrink(0).Children(func() {
+						ui.Text(c, "自定义").FontSize(11).FontWeight(600).TextColor(st.cobalt).SingleLine()
+					})
+				}
+			})
+
+			levels := []struct {
+				val   cull.Sensitivity
+				label string
+				hint  string
+			}{
+				{cull.SensitivityStrict, "严格", "距离 ≤ 10"},
+				{cull.SensitivityStandard, "标准", "距离 ≤ 16"},
+				{cull.SensitivityLoose, "宽松", "距离 ≤ 22"},
+			}
+			ui.Row(c).FillWidth().Gap(8).Children(func() {
+				for _, lv := range levels {
+					active := cfg.Sensitivity == lv.val
+					val := lv.val
+					btn := ui.ButtonBase(c.Key("cull-sens-"+string(lv.val))).Grow(1).Padding(8, 10).Radius(10).
+						AlignItems(ui.Center).Justify(ui.Center).Cursor(ui.CursorPointer).
+						Label(lv.label).AccessSelected(active).
+						OnClick(func() {
+							next := a.Cull.Config
+							next.ApplySensitivity(val)
+							a.SetCullConfig(next)
+						})
+					bg := st.surface
+					bdr := st.divider
+					titleCol := st.textPrimary
+					if active {
+						bg = st.cobalt.Alpha(0.14)
+						bdr = st.cobalt.Alpha(0.55)
+						titleCol = st.cobalt
+					} else if btn.Hovered() {
+						bg = st.hoverBg
+						bdr = st.borderStrong
+					}
+					btn.Background(bg).Border(1, bdr).Transition(theme.ColorEase).Children(func() {
+						ui.Column(c).Center().Gap(2).Children(func() {
+							ui.Text(c, lv.label).FontSize(12.5).FontWeight(600).TextColor(titleCol).SingleLine()
+							ui.Text(c, lv.hint).FontSize(10.5).TextColor(st.textMuted).SingleLine()
+						})
+					})
+				}
+			})
+		})
+
+		// Toggle options list
+		ui.Column(c).FillWidth().Padding(4, 16).Radius(12).
+			Background(st.surfaceMuted).Border(1, st.divider).Children(func() {
+			autoRec := cfg.AutoRecommend
+			cullSwitchRow(c, st, "自动分析并推荐最佳帧", "后台评估主体锐度与曝光均衡，在叠组封面和胶片条中标出推荐帧", &autoRec, func() {
+				next := a.Cull.Config
+				next.AutoRecommend = autoRec
+				a.SetCullConfig(next)
+			})
+			ui.Box(c).FillWidth().Height(1).Background(st.divider)
+
+			defaultCompare := cfg.DefaultCompareMode
+			cullSwitchRow(c, st, "打开分组默认进入双图对比", "双击叠组时直接并排对比基准帧与候选帧（预览中可按 C 随时切换）", &defaultCompare, func() {
+				next := a.Cull.Config
+				next.DefaultCompareMode = defaultCompare
+				a.SetCullConfig(next)
+			})
+			ui.Box(c).FillWidth().Height(1).Background(st.divider)
+
+			skipVideos := cfg.SkipVideos
+			cullSwitchRow(c, st, "选片分组跳过视频", "视频文件保持单独展示，不并入相似叠组", &skipVideos, func() {
+				next := a.Cull.Config
+				next.SkipVideos = skipVideos
+				a.SetCullConfig(next)
+			})
+		})
+
+		ui.Text(c, "提示：点击右上角「连拍选片」按钮开启/关闭叠组，汉明码距离可在顶部选片条中实时滑动微调；预览中可按 C 切双图、Z 放大、B 设为基准、S 选中、[/] 切上下组。").
+			FontSize(11.5).TextColor(st.textMuted)
+	})
+}
+
+func cullSwitchRow(c *ui.Context, st sheetStyle, title, sub string, value *bool, onChange func()) {
+	ui.Row(c).FillWidth().Padding(11, 0).AlignItems(ui.Center).Gap(12).Children(func() {
+		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+			ui.Text(c, title).FontSize(13).FontWeight(550).TextColor(st.textPrimary).SingleLine()
+			ui.Text(c, sub).FontSize(11.5).TextColor(st.textMuted)
+		})
+		ui.Switch(c, value).Label(title).OnChange(onChange)
+	})
 }
 
 func environmentTab(a *state.Browser, c *ui.Context, st sheetStyle) {

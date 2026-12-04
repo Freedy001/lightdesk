@@ -78,6 +78,10 @@ func (a *Browser) SelectAll() {
 }
 
 func (a *Browser) SelectPhoto(i int, mods ui.Modifiers) {
+	item, ok := a.GalleryItemAt(i)
+	if !ok {
+		return
+	}
 	multi := mods&(ui.Cmd|ui.Ctrl) != 0
 	switch {
 	case mods&ui.Shift != 0 && a.Anchor >= 0:
@@ -85,21 +89,28 @@ func (a *Browser) SelectPhoto(i int, mods ui.Modifiers) {
 			a.ClearSelection()
 		}
 		for j := min(a.Anchor, i); j <= max(a.Anchor, i); j++ {
-			a.SetSelected(a.Filtered[j], true)
+			if it, valid := a.GalleryItemAt(j); valid {
+				a.SetSelected(it.PhotoIdx, true)
+			}
 		}
 	case multi:
-		id := a.Filtered[i]
-		a.SetSelected(id, !a.IsSelected(id))
+		a.SetSelected(item.PhotoIdx, !a.IsSelected(item.PhotoIdx))
 		a.Anchor = i
 	default:
 		a.ClearSelection()
-		a.SetSelected(a.Filtered[i], true)
+		a.SetSelected(item.PhotoIdx, true)
 		a.Anchor = i
 	}
 	a.Cursor = i
 }
 
 func (a *Browser) OpenSelection() {
+	if a.BurstModeActive() && a.Cursor >= 0 {
+		if item, ok := a.GalleryItemAt(a.Cursor); ok && item.Collapsed && item.Burst != nil && len(item.Burst.PhotoIndices) > 1 {
+			a.OpenBurstReview(item.Burst.ID, -1)
+			return
+		}
+	}
 	var first uint64
 	var photo int
 	for i, seq := range a.Selected {
@@ -135,12 +146,15 @@ func (a *Browser) SelectMarquee(layout Layout) {
 		a.ClearSelection()
 	}
 	stride := layout.RowStride()
+	count := a.GalleryItemCount()
 	first := max(0, int((b.Y-layout.Top)/stride)) * layout.Cols
-	last := min(len(a.Filtered), max(0, int((b.Y+b.H-layout.Top)/stride)+1)*layout.Cols)
+	last := min(count, max(0, int((b.Y+b.H-layout.Top)/stride)+1)*layout.Cols)
 	for pos := first; pos < last; pos++ {
 		r := layout.Rect(pos)
 		if r.X < b.X+b.W && r.X+r.W > b.X && r.Y < b.Y+b.H && r.Y+r.H > b.Y {
-			a.SetSelected(a.Filtered[pos], true)
+			if it, ok := a.GalleryItemAt(pos); ok {
+				a.SetSelected(it.PhotoIdx, true)
+			}
 		}
 	}
 }

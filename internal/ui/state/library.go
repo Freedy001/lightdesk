@@ -1,6 +1,7 @@
 package state
 
 import (
+	"lightdesk/internal/cull"
 	"lightdesk/internal/server"
 	"maps"
 	"path/filepath"
@@ -22,6 +23,12 @@ func (a *Browser) SetLibrary(result server.Result) {
 func (a *Browser) replaceLibrary(result server.Result) {
 	a.UndoStack = nil
 	a.Gallery.Drag = nil
+	a.stopBurstAnalysis()
+	a.Cull.Scores = make(map[string]cull.FrameScore)
+	a.Cull.Expanded = make(map[string]bool)
+	a.Cull.Groups = nil
+	a.Cull.DisplayItems = nil
+	a.Cull.LastPickSnap = nil
 	a.Root, a.Warnings = result.Root, result.Warnings
 	a.Photos, a.ScanWaiting = nil, nil
 	a.ScanTotal = 0
@@ -86,6 +93,10 @@ func (a *Browser) applyBrowseFilters() {
 	a.Gallery.Scroll.Y = 0
 	a.Gallery.LastScrollY = 0
 	a.Gallery.ScrollDir = 0
+	if a.BurstModeActive() {
+		a.RebuildBurstGroups()
+		a.StartBurstAnalysis()
+	}
 }
 
 func (a *Browser) AppendScanPhotos(photos []server.Photo) {
@@ -123,6 +134,10 @@ func (a *Browser) AppendScanPhotos(photos []server.Photo) {
 	old := a.Filtered
 	if len(old) == 0 || a.compareFiltered(old[len(old)-1], matches[0]) <= 0 {
 		a.Filtered = append(old, matches...)
+		if a.BurstModeActive() {
+			a.RebuildBurstGroups()
+			a.StartBurstAnalysis()
+		}
 		return
 	}
 	out := a.filterScratch[:0]
@@ -157,6 +172,10 @@ func (a *Browser) AppendScanPhotos(photos []server.Photo) {
 		}
 	}
 	a.Filtered, a.filterScratch = out, old[:0]
+	if a.BurstModeActive() {
+		a.RebuildBurstGroups()
+		a.StartBurstAnalysis()
+	}
 }
 
 func (a *Browser) SnapshotLibrary() func() {
@@ -178,6 +197,9 @@ func (a *Browser) SnapshotLibrary() func() {
 func (a *Browser) GalleryCount() int {
 	if a.SystemAlbumLoading() {
 		return 0
+	}
+	if a.BurstModeActive() {
+		return len(a.Cull.DisplayItems)
 	}
 	if !a.ContentResultsActive() && !a.HasSidebarFilter() && a.Kind == AllPhotos {
 		return max(a.ScanTotal, len(a.Filtered))

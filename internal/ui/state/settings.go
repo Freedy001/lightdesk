@@ -18,10 +18,11 @@ func (a *Browser) LoadUserData(dir string) error {
 	a.Gallery.layoutFile = filepath.Join(dir, "gallery-layout")
 	a.Search.configFile = filepath.Join(dir, "search-config.json")
 	a.Search.defaultModelsDir = search.DefaultModelsDir(dir)
+	a.Cull.configFile = filepath.Join(dir, "cull-config.json")
 	var themeErr, historyErr error
 	a.Theme, themeErr = theme.ReadMode(a.themeFile)
 	a.History, historyErr = usersettings.ReadSourceHistory(filepath.Join(dir, "source-history.json"))
-	return errors.Join(themeErr, historyErr, a.loadGalleryLayout())
+	return errors.Join(themeErr, historyErr, a.loadGalleryLayout(), a.loadCullConfig())
 }
 
 func (a *Browser) loadGalleryLayout() error {

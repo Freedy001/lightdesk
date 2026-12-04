@@ -53,7 +53,13 @@ func rootView(a *state.Browser) func(*ui.Context) {
 				c.OnWindowShortcut(mods, ui.KeyR, a.RefreshCurrentSource)
 				if !a.SystemPhotos.Active {
 					c.OnWindowShortcut(mods, ui.KeyV, func() { a.PasteFromClipboard(c) })
-					c.OnWindowShortcut(mods, ui.KeyZ, a.Undo)
+					c.OnWindowShortcut(mods, ui.KeyZ, func() {
+						if a.CanUndo() {
+							a.Undo()
+						} else {
+							a.UndoBurstAutoPick()
+						}
+					})
 				}
 				c.OnWindowShortcut(mods|ui.Shift, ui.KeyD, func() { a.ToggleTheme(p.Dark) })
 			}

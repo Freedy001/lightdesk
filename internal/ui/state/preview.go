@@ -76,14 +76,21 @@ func (a *Browser) RequestGalleryThumbnails(start, ready int, layout Layout) {
 		// The filmstrip may be using the queue while the gallery is covered.
 		return
 	}
-	if start >= ready || len(a.Filtered) == 0 {
+	total := a.GalleryItemCount()
+	if start >= ready || total == 0 {
 		a.SuspendSystemThumbnails()
 		return
 	}
 	visibleCount := ready - start
-	visible := make([]server.Photo, visibleCount)
+	visible := make([]server.Photo, 0, visibleCount)
 	for i := range visibleCount {
-		visible[i] = a.Photos[a.Filtered[start+i]]
+		if it, ok := a.GalleryItemAt(start + i); ok {
+			visible = append(visible, a.Photos[it.PhotoIdx])
+		}
+	}
+	if len(visible) == 0 {
+		a.SuspendSystemThumbnails()
+		return
 	}
 
 	targetSide := ThumbnailTargetSide(layout.W, a.Gallery.DisplayScale)
@@ -98,23 +105,27 @@ func (a *Browser) RequestGalleryThumbnails(start, ready int, layout Layout) {
 	behindCount := min(80, max(2, visibleRows)*cols)
 
 	belowStart := ready
-	belowEnd := min(len(a.Filtered), ready+aheadCount)
+	belowEnd := min(total, ready+aheadCount)
 	aboveEnd := start
 	aboveStart := max(0, start-behindCount)
 	if a.Gallery.ScrollDir < 0 {
 		aboveStart = max(0, start-aheadCount)
-		belowEnd = min(len(a.Filtered), ready+behindCount)
+		belowEnd = min(total, ready+behindCount)
 	}
 
 	prefetch := make([]server.Photo, 0, (belowEnd-belowStart)+(aboveEnd-aboveStart))
 	appendBelow := func() {
 		for pos := belowStart; pos < belowEnd; pos++ {
-			prefetch = append(prefetch, a.Photos[a.Filtered[pos]])
+			if it, ok := a.GalleryItemAt(pos); ok {
+				prefetch = append(prefetch, a.Photos[it.PhotoIdx])
+			}
 		}
 	}
 	appendAbove := func() {
 		for pos := aboveEnd - 1; pos >= aboveStart; pos-- {
-			prefetch = append(prefetch, a.Photos[a.Filtered[pos]])
+			if it, ok := a.GalleryItemAt(pos); ok {
+				prefetch = append(prefetch, a.Photos[it.PhotoIdx])
+			}
 		}
 	}
 	if a.Gallery.ScrollDir < 0 {
@@ -439,6 +450,10 @@ func (a *Browser) ensureHiResPreview() {
 }
 
 func (a *Browser) StepPreview(delta int) {
+	if a.Cull.Review.Active {
+		a.StepBurstFrame(delta)
+		return
+	}
 	pos := a.Preview.At + delta
 	if a.Preview.At >= 0 && pos >= 0 && pos < len(a.Filtered) {
 		a.Preview.Dir = delta
@@ -498,6 +513,12 @@ func (a *Browser) resetPreviewMedia() {
 func (a *Browser) ClosePreview() {
 	a.resetPreviewMedia()
 	a.Preview.Open = false
+	if a.Cull.Review.Active {
+		a.exitBurstReview()
+		if a.BurstModeActive() {
+			a.rebuildDisplayItems()
+		}
+	}
 	a.Preview.Pure = false
 	a.Preview.MetaOpen = false
 	a.Preview.FilmstripOpen = false
@@ -575,7 +596,7 @@ func (a *Browser) HandlePreviewEscape(now time.Time) {
 	switch {
 	case a.Preview.MetaOpen:
 		a.Preview.MetaOpen = false
-	case a.Preview.FilmstripOpen:
+	case a.Preview.FilmstripOpen && !a.Cull.Review.Active:
 		a.Preview.FilmstripOpen = false
 	case a.Preview.Pure:
 		a.SetPreviewPure(false, now)

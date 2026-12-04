@@ -69,7 +69,17 @@ var (
 			`<path d="M10 .5 12.4 4H7.6Zm0 19-2.4-3.5h4.8Z" fill="currentColor" stroke="none"/>`,
 	)
 	GalleryLayout = GalleryAspect
-	Similar       = stroke(
+	BurstOff      = stroke(
+		`<rect x="2.6" y="4.8" width="6.2" height="10.4" rx="1.6"/>` +
+			`<rect x="11.2" y="4.8" width="6.2" height="10.4" rx="1.6"/>`,
+	)
+	BurstOn = stroke(
+		`<path d="M6.8 3.2h6.4"/>` +
+			`<path d="M4.8 6h10.4"/>` +
+			`<rect x="3" y="8.8" width="14" height="8.4" rx="2"/>` +
+			`<path d="m7.8 13.1 1.6 1.6 3-3.2"/>`,
+	)
+	Similar = stroke(
 		`<path d="M7.8 15.8H4.5A1.7 1.7 0 0 1 2.8 14.1V5a1.7 1.7 0 0 1 1.7-1.7h10.1A1.7 1.7 0 0 1 16.3 5v2"/>` +
 			`<path d="m4.8 11.4 2.1-2.5 1.4 1.4m7.3 4.5 2.4 2.4"/>` +
 			`<circle cx="12.9" cy="12" r="3.8"/>`,

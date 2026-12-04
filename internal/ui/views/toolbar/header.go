@@ -85,6 +85,7 @@ func rightUtilityCluster(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.P
 	ui.Row(c).AlignItems(ui.Center).Gap(gap).Shrink(0).Children(func() {
 		themeToggleButton(a, c, t, p, compact)
 		galleryLayoutToggle(a, c, t, p, compact)
+		burstCullToggle(a, c, t, p, compact)
 	})
 }
 
@@ -102,6 +103,24 @@ func galleryLayoutToggle(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.P
 		Cursor(ui.CursorPointer).Label("紧凑正方形").Tooltip(tip).
 		Material(glass.Glass{Tint: p.GlassTint, Interactive: true}).Border(1, p.GlassBorder).
 		OnChange(func() { a.SetGalleryCompactSquares(square) }).Children(func() {
+		ui.Icon(c, ic).FontSize(17).TextColor(t.Text)
+	})
+}
+
+func burstCullToggle(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, compact bool) {
+	sz := float32(36)
+	if compact {
+		sz = 32
+	}
+	enabled := a.Cull.Enabled
+	tip, ic := "开启连拍分组选片（配置见左下角设置）", icons.BurstOff
+	if enabled {
+		tip, ic = "关闭连拍分组选片", icons.BurstOn
+	}
+	ui.ToggleBase(c.Key("burst-cull"), &enabled).Size(sz, sz).Radius(999).Shrink(0).
+		Cursor(ui.CursorPointer).Label("连拍选片").Tooltip(tip).
+		Material(glass.Glass{Tint: p.GlassTint, Interactive: true}).Border(1, p.GlassBorder).
+		OnChange(func() { a.SetBurstCullingEnabled(enabled) }).Children(func() {
 		ui.Icon(c, ic).FontSize(17).TextColor(t.Text)
 	})
 }

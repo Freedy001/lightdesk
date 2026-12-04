@@ -39,12 +39,13 @@ func View(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, topInse
 		g.LastScrollY = y
 	}
 	count := a.GalleryCount()
+	itemCount := a.GalleryItemCount()
 	// 把视口上下边换算成行号，再乘以列数得到索引区间 [start, end)。
 	// end 计入视口底边所在的整行，ready 则是已有照片数据的上界。
 	stride := layout.RowStride()
 	start := min(count, max(0, int((y-topInset)/stride))*layout.Cols)
 	end := min(count, max(0, int((y+h-topInset)/stride)+1)*layout.Cols)
-	ready := min(len(a.Filtered), end)
+	ready := min(itemCount, end)
 
 	// 在构建卡片前提交已完成的解码结果并派发视口与预取任务，让本帧立刻显示就绪缩略图。
 	a.RequestGalleryThumbnails(start, ready, layout)
@@ -84,17 +85,67 @@ func View(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Palette, topInse
 		}
 	})
 	keys(a, view, layout, h)
+	ease, morphing := a.BurstMorphProgress(c.Now(), c.Preferences().ReduceMotion)
+	if morphing {
+		c.After(16 * time.Millisecond)
+	}
 	view.Children(func() {
 		// 用完整内容高度保留滚动范围，只创建本帧视口涉及的卡片。
 		ui.Box(c).FillWidth().Height(layout.Content).Shrink(0).Children(func() {
+			if morphing && a.Cull.Morph != nil && len(a.Cull.Morph.Merges) > 0 {
+				mergeFlightCards(a, c, p, a.Cull.Morph.Merges, ease)
+			}
 			for pos := start; pos < ready; pos++ {
-				photoCard(a, c, t, p, pos, layout.Rect(pos))
+				bounds := layout.Rect(pos)
+				if morphing && a.Cull.Morph != nil {
+					if it, ok := a.GalleryItemAt(pos); ok {
+						if from, has := a.Cull.Morph.FromRects[a.Photos[it.PhotoIdx].ID]; has {
+							bounds.X = from.X + (bounds.X-from.X)*ease
+							bounds.Y = from.Y + (bounds.Y-from.Y)*ease
+						}
+					}
+				}
+				photoCard(a, c, t, p, pos, bounds)
 			}
 			for pos := max(start, ready); pos < end; pos++ {
 				placeholderCard(c.Key(pos), p, layout.Rect(pos), g.CompactSquares)
 			}
 		})
 	})
+}
+
+func mergeFlightCards(a *state.Browser, c *ui.Context, p theme.Palette, merges []state.MergeFlight, ease float32) {
+	square := a.Gallery.CompactSquares
+	fit := ui.Contain
+	radius := float32(cardRadius)
+	if square {
+		fit = ui.Cover
+		radius = squareTileRadius
+	}
+	scale := 1.0 - 0.14*ease
+	alpha := float32(1.0)
+	if ease > 0.55 {
+		alpha = max(0, 1-(ease-0.55)/0.45)
+	}
+	for _, f := range merges {
+		x := f.From.X + (f.To.X-f.From.X)*ease
+		y := f.From.Y + (f.To.Y-f.From.Y)*ease
+		w := f.From.W + (f.To.W-f.From.W)*ease
+		h := f.From.H + (f.To.H-f.From.H)*ease
+		box := ui.Box(c.Key("merge-flight-"+f.PhotoID)).Absolute().
+			Left(x).Top(y).Size(w, h).Radius(radius).Clip().PassThrough().
+			Background(p.CardBg).Border(1, p.CardHoverBdr).
+			Shadow(0, 8, 22, 0, p.CardHoverShd).
+			Opacity(alpha).
+			Transform(ui.Scaling(scale, scale).Then(ui.Rotation(f.Angle * ease)))
+		box.Children(func() {
+			if bmp := a.Thumbnails.Bitmap(f.PhotoID); bmp != nil {
+				ui.Image(c, bmp).Fill().Fit(fit)
+			} else {
+				ui.Box(c).Fill().Background(p.ShimmerBase)
+			}
+		})
+	}
 }
 
 func pointer(a *state.Browser, layout state.Layout, ev ui.InputEvent) bool {
@@ -108,8 +159,11 @@ func pointer(a *state.Browser, layout state.Layout, ev ui.InputEvent) bool {
 		if ev.Button != 0 || ev.Pointer == ui.PointerTouch {
 			return false
 		}
-		at := layout.ItemAt(ev.X, ev.Y+g.Scroll.Y, len(a.Filtered))
-		startedOnSelected := at >= 0 && a.IsSelected(a.Filtered[at])
+		at := layout.ItemAt(ev.X, ev.Y+g.Scroll.Y, a.GalleryItemCount())
+		startedOnSelected := false
+		if it, ok := a.GalleryItemAt(at); ok {
+			startedOnSelected = a.IsSelected(it.PhotoIdx)
+		}
 		g.Drag = &state.Marquee{
 			Start:             ui.Point{X: ev.X, Y: ev.Y + g.Scroll.Y},
 			Pointer:           ui.Point{X: ev.X, Y: ev.Y},
@@ -166,12 +220,22 @@ func pointer(a *state.Browser, layout state.Layout, ev ui.InputEvent) bool {
 				return true
 			}
 			if !d.Moved && !ev.Canceled {
-				at := layout.ItemAt(ev.X, ev.Y+g.Scroll.Y, len(a.Filtered))
+				at := layout.ItemAt(ev.X, ev.Y+g.Scroll.Y, a.GalleryItemCount())
 				if at >= 0 && at == d.At {
 					a.SelectPhoto(at, d.Mods)
 					if d.DoubleClick || ev.Clicks >= 2 {
-						a.Preview.Dir = 0
-						a.OpenPreview(a.Filtered[at], at)
+						if it, ok := a.GalleryItemAt(at); ok {
+							if it.Collapsed && it.Burst != nil && len(it.Burst.PhotoIndices) > 1 {
+								a.OpenBurstReview(it.Burst.ID, -1)
+							} else {
+								a.Preview.Dir = 0
+								pos := slices.Index(a.Filtered, it.PhotoIdx)
+								if pos < 0 {
+									pos = at
+								}
+								a.OpenPreview(it.PhotoIdx, pos)
+							}
+						}
 					}
 				} else if d.At < 0 && d.Mods&(ui.Cmd|ui.Ctrl|ui.Shift) == 0 {
 					a.ClearSelection()
@@ -237,8 +301,8 @@ func beginPhotoTransfer(a *state.Browser, d *state.Marquee, layout state.Layout,
 	// Build up to 5 stacked cards (back-to-front), keeping the grabbed photo on top.
 	const maxStack = 5
 	topPhotoIdx := -1
-	if d.At >= 0 && d.At < len(a.Filtered) {
-		topPhotoIdx = a.Filtered[d.At]
+	if it, ok := a.GalleryItemAt(d.At); ok {
+		topPhotoIdx = it.PhotoIdx
 	}
 	var others []int
 	for _, idx := range a.Filtered {
@@ -337,7 +401,8 @@ func scrollMarquee(a *state.Browser, c *ui.Context, layout state.Layout) {
 
 func keys(a *state.Browser, view ui.Element, layout state.Layout, height float32) {
 	// Scope navigation to the grid so it leaves search fields and other controls alone.
-	if len(a.Filtered) == 0 {
+	itemCount := a.GalleryItemCount()
+	if itemCount == 0 {
 		return
 	}
 	for _, nav := range []struct {
@@ -346,7 +411,7 @@ func keys(a *state.Browser, view ui.Element, layout state.Layout, height float32
 	}{{ui.KeyLeft, -1}, {ui.KeyRight, 1}, {ui.KeyUp, -layout.Cols}, {ui.KeyDown, layout.Cols}} {
 		for _, mods := range []ui.Modifiers{0, ui.Shift} {
 			view.OnShortcut(mods, nav.key, func() {
-				pos := max(0, min(len(a.Filtered)-1, a.Cursor+nav.offset))
+				pos := max(0, min(itemCount-1, a.Cursor+nav.offset))
 				if a.Cursor < 0 {
 					pos = 0
 				}
@@ -355,11 +420,19 @@ func keys(a *state.Browser, view ui.Element, layout state.Layout, height float32
 		}
 	}
 	view.OnShortcut(0, ui.KeyHome, func() { chooseByKey(a, 0, 0, layout, height) })
-	view.OnShortcut(0, ui.KeyEnd, func() { chooseByKey(a, len(a.Filtered)-1, 0, layout, height) })
+	view.OnShortcut(0, ui.KeyEnd, func() { chooseByKey(a, itemCount-1, 0, layout, height) })
 	view.OnShortcut(0, ui.KeyEnter, func() {
-		if a.Cursor >= 0 {
+		if it, ok := a.GalleryItemAt(a.Cursor); ok {
+			if it.Collapsed && it.Burst != nil && len(it.Burst.PhotoIndices) > 1 {
+				a.OpenBurstReview(it.Burst.ID, -1)
+				return
+			}
 			a.Preview.Dir = 0
-			a.OpenPreview(a.Filtered[a.Cursor], a.Cursor)
+			pos := slices.Index(a.Filtered, it.PhotoIdx)
+			if pos < 0 {
+				pos = a.Cursor
+			}
+			a.OpenPreview(it.PhotoIdx, pos)
 		}
 	})
 }
