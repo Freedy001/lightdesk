@@ -69,9 +69,19 @@ func (e *Engine) buildSnapshotLocked() EngineSnapshot {
 	if phase == PhaseSyncing && e.activeUploads+e.activeDownloads > 0 {
 		speedBPS = e.computeSpeedLocked(time.Now())
 	}
+	manualSync := ManualSyncNone
+	if phase != PhaseDisabled && phase != PhasePaused {
+		switch {
+		case e.manualSyncing:
+			manualSync = ManualSyncRunning
+		case e.pendingSync != nil && e.pendingSync.manual:
+			manualSync = ManualSyncPending
+		}
+	}
 
 	return EngineSnapshot{
 		Phase:            phase,
+		ManualSync:       manualSync,
 		Paused:           e.paused,
 		ActiveUploads:    e.activeUploads,
 		ActiveDownloads:  e.activeDownloads,
@@ -84,7 +94,6 @@ func (e *Engine) buildSnapshotLocked() EngineSnapshot {
 		CurrentDirection: e.currentDir,
 		LastError:        e.lastError,
 		LastSyncAt:       e.lastSyncAt,
-		CompletedSeq:     e.completedSeq,
 		Pairs:            pairs,
 		Conflicts:        conflicts,
 		FileStates:       fileStates,

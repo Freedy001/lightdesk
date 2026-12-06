@@ -47,6 +47,7 @@ type Engine struct {
 	paused          bool
 	running         bool
 	syncing         bool
+	manualSyncing   bool
 	activeUploads   int
 	activeDownloads int
 	doneFiles       int
@@ -57,7 +58,6 @@ type Engine struct {
 	currentDir      TransferDirection
 	lastError       string
 	lastSyncAt      time.Time
-	completedSeq    uint64
 	pairStatus      map[string]PairStatus
 	fileStates      map[string]FileSyncState
 	conflicts       []ConflictItem
@@ -65,11 +65,17 @@ type Engine struct {
 	samples         transferrate.Window[TransferDirection]
 	inflightBytes   map[string]int64 // key: pairID+"\x00"+relPath -> reported bytes
 
-	watcher   *LocalWatcher
-	triggerCh chan string // "" = all pairs, non-empty = specific pairID
-	runCancel context.CancelFunc
-	syncMu    sync.Mutex // serializes sync passes & conflict resolutions
-	wg        sync.WaitGroup
+	watcher     *LocalWatcher
+	triggerCh   chan struct{}
+	pendingSync *syncRequest
+	runCancel   context.CancelFunc
+	syncMu      sync.Mutex // serializes sync passes & conflict resolutions
+	wg          sync.WaitGroup
+}
+
+type syncRequest struct {
+	pairID string // Empty means all enabled pairs.
+	manual bool
 }
 
 // NewEngine initializes a SyncEngine without starting background goroutines yet.
@@ -91,7 +97,7 @@ func NewEngine(opts EngineOptions) *Engine {
 		pairStatus:     make(map[string]PairStatus),
 		fileStates:     make(map[string]FileSyncState),
 		inflightBytes:  make(map[string]int64),
-		triggerCh:      make(chan string, 16),
+		triggerCh:      make(chan struct{}, 1),
 	}
 	e.watcher = NewLocalWatcher(opts.WatchPoll, opts.WatchDebounce, func(pairID string) {
 		e.SyncPairNow(pairID)
@@ -248,10 +254,33 @@ func (e *Engine) SyncNow() {
 
 // SyncPairNow schedules an immediate sync pass for pairID (or all pairs when empty).
 func (e *Engine) SyncPairNow(pairID string) {
-	select {
-	case e.triggerCh <- pairID:
-	default:
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.queueSyncLocked(syncRequest{pairID: pairID})
+}
+
+// RequestManualSync schedules a Settings request and returns its initial status.
+// Syncing all directories also resumes a paused engine.
+func (e *Engine) RequestManualSync(pairID string) EngineSnapshot {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if pairID == "" {
+		e.paused = false
 	}
+	e.queueSyncLocked(syncRequest{pairID: pairID, manual: true})
+	return e.buildSnapshotLocked()
+}
+
+func (e *Engine) queueSyncLocked(req syncRequest) {
+	if e.pendingSync == nil {
+		e.pendingSync = &req
+		e.triggerCh <- struct{}{}
+		return
+	}
+	if e.pendingSync.pairID != req.pairID {
+		e.pendingSync.pairID = ""
+	}
+	e.pendingSync.manual = e.pendingSync.manual || req.manual
 }
 
 // Pause pauses active and scheduled synchronization.
@@ -297,17 +326,8 @@ func (e *Engine) loop(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case pairID := <-e.triggerCh:
-			// Coalesce burst triggers briefly.
-			for len(e.triggerCh) > 0 {
-				next := <-e.triggerCh
-				if next == "" {
-					pairID = ""
-				} else if pairID != "" && pairID != next {
-					pairID = ""
-				}
-			}
-			_ = e.RunOnce(ctx, pairID)
+		case <-e.triggerCh:
+			_ = e.runOnce(ctx, "", true)
 		case <-ticker.C:
 			if newSec := e.pollIntervalSeconds(); newSec != pollSec {
 				pollSec = newSec
@@ -329,17 +349,26 @@ func (e *Engine) pollIntervalSeconds() int {
 
 // RunOnce executes a single synchronous sync pass for pairID (or all enabled pairs when pairID == "").
 func (e *Engine) RunOnce(ctx context.Context, targetPairID string) error {
+	return e.runOnce(ctx, targetPairID, false)
+}
+
+func (e *Engine) runOnce(ctx context.Context, targetPairID string, triggered bool) error {
 	e.syncMu.Lock()
 	defer e.syncMu.Unlock()
 
-	e.mu.RLock()
+	e.mu.Lock()
+	req := syncRequest{pairID: targetPairID}
+	if triggered {
+		req = *e.pendingSync
+		e.pendingSync = nil
+	}
 	paused := e.paused
 	provider := e.provider
 	cfg := e.config
 	deviceEpoch := e.deviceEpoch
-	e.mu.RUnlock()
 
 	if paused || provider == nil || !provider.IsAuthenticated() {
+		e.mu.Unlock()
 		e.emitSnapshot()
 		return nil
 	}
@@ -349,18 +378,19 @@ func (e *Engine) RunOnce(ctx context.Context, targetPairID string) error {
 		if !p.Enabled {
 			continue
 		}
-		if targetPairID != "" && p.ID != targetPairID {
+		if req.pairID != "" && p.ID != req.pairID {
 			continue
 		}
 		pairs = append(pairs, p)
 	}
 	if len(pairs) == 0 {
+		e.mu.Unlock()
 		e.emitSnapshot()
 		return nil
 	}
 
-	e.mu.Lock()
 	e.syncing = true
+	e.manualSyncing = req.manual
 	e.lastError = ""
 	e.doneFiles = 0
 	e.totalFiles = 0
@@ -376,7 +406,6 @@ func (e *Engine) RunOnce(ctx context.Context, targetPairID string) error {
 	e.emitSnapshot()
 
 	var firstErr error
-	var hadTransfers bool
 	var deviceChanged, deviceBlocked bool
 	completedPairs := 0
 	for _, pair := range pairs {
@@ -391,7 +420,6 @@ func (e *Engine) RunOnce(ctx context.Context, targetPairID string) error {
 			break
 		}
 		result, err := e.syncSinglePair(ctx, provider, cfg, pair)
-		hadTransfers = hadTransfers || result.activity
 		deviceChanged = deviceChanged || result.changed
 		deviceBlocked = deviceBlocked || result.conflict
 		if result.completed {
@@ -423,6 +451,7 @@ func (e *Engine) RunOnce(ctx context.Context, targetPairID string) error {
 	now := time.Now()
 	e.mu.Lock()
 	e.syncing = false
+	e.manualSyncing = false
 	e.activeUploads = 0
 	e.activeDownloads = 0
 	e.currentFile = ""
@@ -431,9 +460,6 @@ func (e *Engine) RunOnce(ctx context.Context, targetPairID string) error {
 	} else {
 		e.lastError = ""
 		e.lastSyncAt = now
-		if hadTransfers {
-			e.completedSeq++
-		}
 	}
 	deviceSuccess := firstErr == nil && !e.paused && !deviceBlocked && completedPairs == len(pairs)
 	e.mu.Unlock()

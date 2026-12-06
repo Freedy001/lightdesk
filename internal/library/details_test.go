@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"lightdesk/internal/library/media"
 )
 
 func TestPhotoDetailsReadsDimensionsAndFormatsCamera(t *testing.T) {
@@ -41,13 +43,13 @@ func TestPhotoDetailsReadsDimensionsAndFormatsCamera(t *testing.T) {
 		t.Fatalf("PhotoDetails size = %dx%d, want 320x200", details.Width, details.Height)
 	}
 
-	if gotW, gotH := applyOrientationSize(320, 200, 6); gotW != 200 || gotH != 320 {
+	if gotW, gotH := media.ApplyOrientationSize(320, 200, 6); gotW != 200 || gotH != 320 {
 		t.Fatalf("orientation 6 size = %dx%d, want 200x320", gotW, gotH)
 	}
-	if got := formatCameraLens("SONY", "ILCE-7CM2", "FE 35mm F1.8", ""); got != "SONY ILCE-7CM2 · FE 35mm F1.8" {
-		t.Fatalf("formatCameraLens = %q", got)
+	if got := media.FormatCameraLens("SONY", "ILCE-7CM2", "FE 35mm F1.8", ""); got != "SONY ILCE-7CM2 · FE 35mm F1.8" {
+		t.Fatalf("FormatCameraLens = %q", got)
 	}
-	if got := formatCameraLens("Canon", "Canon EOS R5", "RF 50mm f/1.2L", ""); got != "Canon EOS R5 · RF 50mm f/1.2L" {
-		t.Fatalf("formatCameraLens dedupe = %q", got)
+	if got := media.FormatCameraLens("Canon", "Canon EOS R5", "RF 50mm f/1.2L", ""); got != "Canon EOS R5 · RF 50mm f/1.2L" {
+		t.Fatalf("FormatCameraLens dedupe = %q", got)
 	}
 }

@@ -5,14 +5,14 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"lightdesk/internal/library/media"
 	"lightdesk/internal/platform"
-	"lightdesk/internal/library/jpegorient"
 	"testing"
 )
 
 func TestImageIOJPEGThumbnail(t *testing.T) {
 	data := platform.NativeJPEGThumbnail(jpegThumbnailFixture(t), 512)
-	thumbnail := decodeJPEGThumbnail(data, 512)
+	thumbnail := media.DecodeJPEGThumbnail(data, 512)
 	if thumbnail == nil {
 		t.Fatal("Image I/O failed to return a JPEG thumbnail")
 	}
@@ -21,12 +21,12 @@ func TestImageIOJPEGThumbnail(t *testing.T) {
 	}
 
 	// Oriented JPEG (EXIF 6 = 90° CW) must be saved upright.
-	oriented, err := jpegorient.OrientJPEG(jpegThumbnailFixture(t), 6)
+	oriented, err := media.OrientJPEG(jpegThumbnailFixture(t), 6)
 	if err != nil {
 		t.Fatal(err)
 	}
 	uprightData := platform.NativeJPEGThumbnail(oriented, 512)
-	upright := decodeJPEGThumbnail(uprightData, 512)
+	upright := media.DecodeJPEGThumbnail(uprightData, 512)
 	if upright == nil {
 		t.Fatal("Image I/O failed to generate upright thumbnail for EXIF-oriented JPEG")
 	}
@@ -37,7 +37,7 @@ func TestImageIOJPEGThumbnail(t *testing.T) {
 
 func TestImageIODecodeRGBA(t *testing.T) {
 	// 1. Downscale + EXIF orientation (6 = rotate 90° CW): 1024x512 -> 256x512
-	oriented, err := jpegorient.OrientJPEG(jpegThumbnailFixture(t), 6)
+	oriented, err := media.OrientJPEG(jpegThumbnailFixture(t), 6)
 	if err != nil {
 		t.Fatal(err)
 	}

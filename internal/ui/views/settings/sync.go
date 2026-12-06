@@ -34,10 +34,14 @@ func proxyModeFromLabel(label string) ldsync.ProxyMode {
 }
 
 // syncSettingsTab renders the Google Drive cloud sync configuration tab inside Lightdesk's unified Settings sheet.
-// Pending conflicts are intentionally NOT shown here; they live in the standalone SyncConflictDialog.
+// It links to the standalone dialog when conflicts need attention.
 func syncSettingsTab(a *state.Browser, c *ui.Context, st components.SheetStyle) {
 	ui.Column(c).FillWidth().Gap(14).Children(func() {
 		syncAccountCard(a, c, st)
+		if count := a.SyncConflictCount(); count > 0 {
+			label := fmt.Sprintf("处理 %d 项同步冲突", count)
+			components.TextActionButton(c, label, "前往处理冲突", st.Amber, false, a.OpenSyncConflictDialog)
+		}
 		syncPairsCard(a, c, st)
 		syncSafetyAndNetworkCard(a, c, st)
 		syncDevicesCard(a, c, st)

@@ -267,6 +267,15 @@ const (
 	PhaseOffline
 )
 
+// ManualSyncStage describes a Settings-triggered sync request.
+type ManualSyncStage int
+
+const (
+	ManualSyncNone ManualSyncStage = iota
+	ManualSyncPending
+	ManualSyncRunning
+)
+
 // PairStatus summarizes runtime sync status for a single configured SyncPair.
 type PairStatus struct {
 	PairID        string
@@ -287,6 +296,7 @@ type PairStatus struct {
 // EngineSnapshot is an immutable UI-friendly snapshot emitted by SyncEngine on state changes.
 type EngineSnapshot struct {
 	Phase            SyncPhase
+	ManualSync       ManualSyncStage
 	Paused           bool
 	ActiveUploads    int
 	ActiveDownloads  int
@@ -299,7 +309,6 @@ type EngineSnapshot struct {
 	CurrentDirection TransferDirection
 	LastError        string
 	LastSyncAt       time.Time
-	CompletedSeq     uint64
 	Pairs            []PairStatus
 	Conflicts        []ConflictItem
 	// FileStates maps cleaned native absolute file path -> FileSyncState for fast gallery lookup.

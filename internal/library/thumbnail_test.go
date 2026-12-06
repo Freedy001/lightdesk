@@ -13,6 +13,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"lightdesk/internal/library/media"
 )
 
 func TestJPEGThumbnailDiskCache(t *testing.T) {
@@ -75,7 +77,7 @@ func TestJPEGThumbnailDiskCache(t *testing.T) {
 	}
 	checkThumbnail(reopened, photo.ID)
 	repaired, err := os.ReadFile(cached[0])
-	if err != nil || decodeJPEGThumbnail(repaired, 512) == nil {
+	if err != nil || media.DecodeJPEGThumbnail(repaired, 512) == nil {
 		t.Fatalf("cache repair failed: %v", err)
 	}
 	if err := os.Chtimes(cached[0], oldTime, oldTime); err != nil {
@@ -316,7 +318,7 @@ func TestGridThumbnailRechecksCacheAfterSlot(t *testing.T) {
 	// Another worker populated the cache while this request waited. Removing
 	// the source ensures the second cache check is the only successful route.
 	cache := gridThumbnailCachePath(lib.imageCache, photo.Kind, photo.ID, GridThumbnailCacheSide)
-	writeJPEGThumbnail(cache, jpegThumbnailFixture(t), nil)
+	media.WriteJPEGThumbnail(cache, jpegThumbnailFixture(t), nil)
 	if err := os.Remove(photo.Path); err != nil {
 		t.Fatal(err)
 	}
@@ -338,7 +340,7 @@ func TestGridThumbnailHEICPreviewFallback(t *testing.T) {
 
 	// A previous preview can serve the fallback without opening the original.
 	preview := lib.previewCachePath(photo.ID)
-	writeJPEGThumbnail(preview, jpegThumbnailFixture(t), nil)
+	media.WriteJPEGThumbnail(preview, jpegThumbnailFixture(t), nil)
 	req := gridThumbnailRequest{library: lib, photo: photo, id: photo.ID, diskSide: GridThumbnailCacheSide}
 	result, err := req.decodeHEICPreview(t.Context())
 	if err != nil || result.rgba == nil {

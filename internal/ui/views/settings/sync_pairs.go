@@ -235,7 +235,8 @@ func syncPairRow(a *state.Browser, c *ui.Context, st components.SheetStyle, pair
 			ui.Text(c, statusText).FontSize(11).TextColor(statusCol).Grow(1).MinWidth(0).SingleLine().TruncateMiddle()
 			if pair.Enabled && a.SyncConnected() {
 				pid := pair.ID
-				components.TextActionButton(c, "立即同步", "立即同步此目录", st.Cobalt, ps.Syncing, func() {
+				syncBusy := a.SyncIndicatorVisible() || a.Sync.Snapshot.Paused || ps.Syncing
+				components.TextActionButton(c, "立即同步", "立即同步此目录", st.Cobalt, syncBusy, func() {
 					a.TriggerPairSyncNow(pid)
 				})
 			}

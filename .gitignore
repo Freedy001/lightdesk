@@ -1,4 +1,6 @@
 /build/bin/
 /.mygo/
 .idea/
+/secrets/
+client_secret*.json
 .DS_Store

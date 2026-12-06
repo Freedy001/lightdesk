@@ -64,46 +64,20 @@ func activeRingSpecs(a *state.Browser, t *ui.Theme, p theme.Palette, modelPhase 
 			color:         p.Violet,
 		})
 	}
-	if spec, ok := syncRingSpec(a, t, p); ok {
-		rings = append(rings, spec)
+	if a.SyncIndicatorVisible() {
+		rings = append(rings, syncRingSpec(a.Sync.Snapshot, p))
 	}
 	return rings
 }
 
-func syncRingSpec(a *state.Browser, t *ui.Theme, p theme.Palette) (ringSpec, bool) {
-	snap := a.Sync.Snapshot
-	switch snap.Phase {
-	case ldsync.PhaseSyncing:
-		return ringSpec{
-			frac:          snap.Fraction(),
-			indeterminate: snap.TotalFiles == 0 && snap.BytesTotal == 0,
-			color:         p.Cobalt,
-		}, true
-	case ldsync.PhasePaused:
-		frac := snap.Fraction()
-		if frac <= 0 {
-			frac = 1
-		}
-		return ringSpec{
-			frac:  frac,
-			glyph: ringGlyphPause,
-			color: p.Amber,
-		}, true
-	case ldsync.PhaseConflict:
-		return ringSpec{
-			frac:  1,
-			pulse: true,
-			glyph: ringGlyphAlert,
-			color: p.Amber,
-		}, true
-	case ldsync.PhaseError:
-		return ringSpec{
-			frac:  1,
-			glyph: ringGlyphAlert,
-			color: t.Danger,
-		}, true
-	default:
-		return ringSpec{}, false
+func syncRingSpec(snap ldsync.EngineSnapshot, p theme.Palette) ringSpec {
+	if snap.ManualSync == ldsync.ManualSyncPending {
+		return ringSpec{indeterminate: true, color: p.Cobalt}
+	}
+	return ringSpec{
+		frac:          snap.Fraction(),
+		indeterminate: snap.TotalFiles == 0 && snap.BytesTotal == 0,
+		color:         p.Cobalt,
 	}
 }
 
@@ -193,34 +167,27 @@ func indexIndicatorTooltip(a *state.Browser, phase state.ModelIndexPhase, backgr
 		parts = append(parts, syncTip)
 	}
 	if len(parts) == 0 {
-		return "查看扫描、建库与云盘同步进度"
+		return "查看后台任务进度"
 	}
 	return strings.Join(parts, " · ")
 }
 
 func syncIndicatorTooltip(a *state.Browser) string {
-	snap := a.Sync.Snapshot
-	switch snap.Phase {
-	case ldsync.PhaseSyncing:
-		if snap.CurrentFile != "" {
-			return fmt.Sprintf("Google Drive 同步中 %d%% · %s", int(snap.Fraction()*100), snap.CurrentFile)
-		}
-		return fmt.Sprintf("Google Drive 同步中 %d%%", int(snap.Fraction()*100))
-	case ldsync.PhasePaused:
-		return "Google Drive 同步已暂停，点击查看或继续"
-	case ldsync.PhaseConflict:
-		return fmt.Sprintf("Google Drive 存在 %d 项同步冲突，点击前往处理", len(snap.Conflicts))
-	case ldsync.PhaseError:
-		if snap.LastError != "" {
-			return "Google Drive 同步异常：" + snap.LastError
-		}
-		return "Google Drive 同步异常，点击查看详情"
-	default:
-		if a.SyncConnected() && a.SyncEnabledPairCount() > 0 {
-			return fmt.Sprintf("Google Drive 已就绪 · %d 对目录已绑定", a.SyncEnabledPairCount())
-		}
+	if !a.SyncIndicatorVisible() {
 		return ""
 	}
+	snap := a.Sync.Snapshot
+	if snap.ManualSync == ldsync.ManualSyncPending {
+		return "Google Drive 准备同步"
+	}
+	if snap.TotalFiles == 0 && snap.BytesTotal == 0 {
+		return "Google Drive 检查变更"
+	}
+	tip := fmt.Sprintf("Google Drive 同步中 %d%%", int(snap.Fraction()*100))
+	if snap.CurrentFile != "" {
+		tip += " · " + snap.CurrentFile
+	}
+	return tip
 }
 
 func drawConcentricRings(painter *ui.Painter, r ui.Rect, trackCol ui.Color, rings []ringSpec, reduceMotion bool) {
@@ -239,9 +206,12 @@ func drawConcentricRings(painter *ui.Painter, r ui.Rect, trackCol ui.Color, ring
 	case 2:
 		radii = []float32{13.6, 9.0}
 		strokeW = 2.5
-	default:
+	case 3:
 		radii = []float32{14.4, 10.3, 6.2}
 		strokeW = 2.3
+	default:
+		radii = []float32{14.4, 10.8, 7.2, 3.6}
+		strokeW = 2
 	}
 
 	nowMs := painter.Now().UnixMilli()

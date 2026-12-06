@@ -6,7 +6,6 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"lightdesk/internal/platform"
-	ldsync "lightdesk/internal/sync"
 	"lightdesk/internal/ui/icons"
 	"lightdesk/internal/ui/state"
 	"lightdesk/internal/ui/theme"
@@ -131,21 +130,7 @@ func bottomSettingsBar(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Pal
 		modelPhase = state.ModelIndexNone
 	}
 
-	lastSyncSeq := ui.Local(bar, "last-sync-completion", func() uint64 { return 0 })
-	syncCompletedUntil := ui.Local(bar, "sync-completed-until", func() time.Time { return time.Time{} })
-	if a.Sync.Snapshot.Phase != ldsync.PhaseIdle {
-		*syncCompletedUntil = time.Time{}
-	} else if a.Sync.Snapshot.CompletedSeq != *lastSyncSeq && a.Sync.Snapshot.CompletedSeq > 0 {
-		*syncCompletedUntil = c.Now().Add(completionDuration)
-	}
-	*lastSyncSeq = a.Sync.Snapshot.CompletedSeq
-	showSyncCheck := a.Sync.Snapshot.Phase == ldsync.PhaseIdle && c.Now().Before(*syncCompletedUntil)
-	if showSyncCheck {
-		c.After(syncCompletedUntil.Sub(c.Now()))
-	}
-
-	showCheck := showIndexCheck || showSyncCheck
-	showIndicator := showCheck || a.IndexIndicatorVisible()
+	showIndicator := showIndexCheck || a.IndexIndicatorVisible()
 	background := s.BackgroundIndexes()
 	if !showIndicator {
 		s.IndexPopoverOpen = false
@@ -174,17 +159,13 @@ func bottomSettingsBar(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Pal
 			})
 			dotCol := p.Amber
 			switch {
-			case a.SyncConflictCount() > 0:
-				dotCol = p.Amber
-			case a.Sync.Snapshot.Phase == ldsync.PhaseError:
-				dotCol = t.Danger
-			case a.Sync.Snapshot.Phase == ldsync.PhaseSyncing:
+			case a.SyncIndicatorVisible():
 				dotCol = p.Cobalt
 			case s.DownloadingAny():
 				dotCol = p.Violet
 			case s.LoadingModel:
 				dotCol = p.Cobalt
-			case s.SidebarModelReady() || a.SyncConnected():
+			case s.SidebarModelReady():
 				dotCol = p.Emerald
 			}
 			ui.Box(c).Size(6.5, 6.5).Radius(999).Shrink(0).Background(dotCol)
@@ -210,7 +191,7 @@ func bottomSettingsBar(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Pal
 				ringBtn.Draw(func(painter *ui.Painter, r ui.Rect) {
 					drawConcentricRings(painter, r, p.RingTrack, rings, reduceMotion)
 				})
-			case showCheck:
+			case showIndexCheck:
 				ringBtn.Draw(func(painter *ui.Painter, r ui.Rect) {
 					cx, cy := r.X+r.W/2, r.Y+r.H/2
 					const radius = float32(11.8)
@@ -235,25 +216,8 @@ func bottomSettingsBar(a *state.Browser, c *ui.Context, t *ui.Theme, p theme.Pal
 				}).Children(func() {
 					ui.Icon(c, icons.Sparkles).FontSize(12).TextColor(animIcon)
 				})
-			case a.SyncIndicatorVisible():
-				targetRing := p.RingTrack
-				targetIcon := p.InkFaint
-				if ringBtn.Hovered() || s.IndexPopoverOpen {
-					targetRing = p.Cobalt.Alpha(0.55)
-					targetIcon = p.Cobalt
-				}
-				animRing := ringBtn.AnimateColor("sync-idle-ring", targetRing, theme.TextColorEase)
-				animIcon := ringBtn.AnimateColor("sync-idle-icon", targetIcon, theme.TextColorEase)
-				ringBtn.Draw(func(painter *ui.Painter, r ui.Rect) {
-					cx, cy := r.X+r.W/2, r.Y+r.H/2
-					const radius = float32(11.8)
-					circle := new(ui.Path).Circle(cx, cy, radius)
-					painter.StrokePath(circle, 1.5, animRing)
-				}).Children(func() {
-					ui.Icon(c, icons.Cloud).FontSize(12.5).TextColor(animIcon)
-				})
 			}
-			if showCheck && len(rings) == 0 {
+			if showIndexCheck && len(rings) == 0 {
 				ringBtn.Children(func() {
 					ui.Icon(c, icons.Check).FontSize(12.5).TextColor(p.Emerald)
 				})

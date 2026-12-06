@@ -316,6 +316,66 @@ func TestTransferSpeedSeparatesProgressAndDirection(t *testing.T) {
 	}
 }
 
+func TestEngineTracksManualSyncQueuedBehindAutomaticSync(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	cfg := DefaultConfig()
+	pair := cfg.UpsertPair(SyncPair{LocalRoot: t.TempDir(), RemoteRootName: "Archive", Enabled: true})
+
+	snapshots := make(chan EngineSnapshot, 32)
+	finishAutomatic := make(chan struct{})
+	var firstAutomatic sync.Once
+	engine := NewEngine(EngineOptions{
+		Config:   cfg,
+		Provider: newMockProvider(),
+		OnSnapshot: func(snap EngineSnapshot) {
+			select {
+			case snapshots <- snap:
+			case <-ctx.Done():
+				return
+			}
+			if snap.Phase == PhaseSyncing && snap.ManualSync == ManualSyncNone {
+				firstAutomatic.Do(func() {
+					select {
+					case <-finishAutomatic:
+					case <-ctx.Done():
+					}
+				})
+			}
+		},
+	})
+	t.Cleanup(func() {
+		cancel()
+		engine.Stop()
+	})
+	waitFor := func(phase SyncPhase, manual ManualSyncStage) {
+		t.Helper()
+		for {
+			select {
+			case snap := <-snapshots:
+				if snap.Phase == phase && snap.ManualSync == manual {
+					return
+				}
+			case <-ctx.Done():
+				t.Fatalf("timed out waiting for sync phase %v and manual stage %v", phase, manual)
+			}
+		}
+	}
+
+	engine.Start(ctx)
+	waitFor(PhaseSyncing, ManualSyncNone)
+	if snap := engine.RequestManualSync(pair.ID); snap.ManualSync != ManualSyncPending || snap.Phase != PhaseSyncing {
+		t.Fatalf("expected the manual request to queue during automatic sync, got %+v", snap)
+	}
+	close(finishAutomatic)
+	waitFor(PhaseSyncing, ManualSyncRunning)
+	waitFor(PhaseIdle, ManualSyncNone)
+
+	engine.SyncPairNow(pair.ID)
+	waitFor(PhaseSyncing, ManualSyncNone)
+	waitFor(PhaseIdle, ManualSyncNone)
+}
+
 func TestEngineMultiDeviceSyncAndConflictResolution(t *testing.T) {
 	ctx := context.Background()
 	prov := newMockProvider()

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 
+	"lightdesk/internal/library/export"
 	"lightdesk/internal/platform"
 )
 
@@ -43,7 +44,7 @@ func TestCopyPipelineProgressAndDeduplication(t *testing.T) {
 		})
 	}
 	var progress []Progress
-	system, _, err := copySystemPhotos(t.Context(), assets, t.TempDir(), false, false, func(p Progress) {
+	system, _, err := export.CopySystemPhotosWithReader(t.Context(), toExportSystemPhotos(assets), t.TempDir(), false, false, func(p Progress) {
 		progress = append(progress, p)
 	}, read)
 	n := int64(len(assetID))

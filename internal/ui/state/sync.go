@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
-	"lightdesk/internal/platform"
 	"lightdesk/internal/library"
+	"lightdesk/internal/platform"
 	ldsync "lightdesk/internal/sync"
 )
 
@@ -206,8 +206,7 @@ func (a *Browser) handleSyncLocalChanged(localRoot string) {
 	a.NotifyLocalRootChanged(localRoot)
 }
 
-// OpenSyncConflictDialog opens the dedicated Sync Conflict resolution glass dialog
-// (separate from Settings, triggered from the bottom-left activity popover).
+// OpenSyncConflictDialog opens the standalone conflict resolution dialog.
 func (a *Browser) OpenSyncConflictDialog() {
 	a.Search.IndexPopoverOpen = false
 	a.Settings.Open = false
@@ -614,19 +613,13 @@ func (a *Browser) TestSyncProxy() {
 
 // TriggerSyncNow triggers an immediate sync pass across all enabled pairs.
 func (a *Browser) TriggerSyncNow() {
-	if a.Sync.engine != nil {
-		if a.Sync.Snapshot.Paused {
-			a.Sync.engine.Resume()
-		} else {
-			a.Sync.engine.SyncNow()
-		}
-	}
+	a.TriggerPairSyncNow("")
 }
 
 // TriggerPairSyncNow triggers an immediate sync pass for a single directory pair.
 func (a *Browser) TriggerPairSyncNow(pairID string) {
 	if a.Sync.engine != nil {
-		a.Sync.engine.SyncPairNow(pairID)
+		a.Sync.Snapshot = a.Sync.engine.RequestManualSync(pairID)
 	}
 }
 
@@ -634,13 +627,6 @@ func (a *Browser) TriggerPairSyncNow(pairID string) {
 func (a *Browser) PauseCloudSync() {
 	if a.Sync.engine != nil {
 		a.Sync.engine.Pause()
-	}
-}
-
-// ResumeCloudSync resumes background synchronization.
-func (a *Browser) ResumeCloudSync() {
-	if a.Sync.engine != nil {
-		a.Sync.engine.Resume()
 	}
 }
 
@@ -716,49 +702,28 @@ func (a *Browser) SyncConflictCount() int {
 	return len(a.Sync.Snapshot.Conflicts)
 }
 
-// SyncRingActive reports whether Google Drive sync should draw a concentric ring in bottom-left.
-func (a *Browser) SyncRingActive() bool {
-	switch a.Sync.Snapshot.Phase {
-	case ldsync.PhaseSyncing, ldsync.PhasePaused, ldsync.PhaseConflict, ldsync.PhaseError:
-		return true
-	default:
-		return false
-	}
-}
-
-// SyncIndicatorVisible reports whether the bottom-left activity ring button should be visible for sync.
+// SyncIndicatorVisible reports whether a Settings-triggered sync is pending or running.
 func (a *Browser) SyncIndicatorVisible() bool {
-	if a.SyncRingActive() {
-		return true
-	}
-	return a.SyncConnected() && a.SyncEnabledPairCount() > 0
+	return a.Sync.Snapshot.ManualSync != ldsync.ManualSyncNone
 }
 
 // SidebarSyncCaption returns a concise status fragment shown in the bottom-left Settings subtitle.
 func (a *Browser) SidebarSyncCaption() string {
-	if !a.SyncConnected() {
+	if !a.SyncIndicatorVisible() {
 		return ""
 	}
 	snap := a.Sync.Snapshot
-	switch snap.Phase {
-	case ldsync.PhaseConflict:
-		return fmt.Sprintf("Drive %d 项冲突", len(snap.Conflicts))
-	case ldsync.PhaseSyncing:
-		pct := int(snap.Fraction() * 100)
-		if snap.ActiveDownloads > 0 && snap.ActiveUploads == 0 {
-			return fmt.Sprintf("Drive 下载中 %d%%", pct)
-		}
-		return fmt.Sprintf("Drive 同步中 %d%%", pct)
-	case ldsync.PhasePaused:
-		return "Drive 已暂停"
-	case ldsync.PhaseError:
-		return "Drive 同步异常"
-	default:
-		if n := a.SyncEnabledPairCount(); n > 0 {
-			return fmt.Sprintf("Drive %d 对已绑定", n)
-		}
-		return "Drive 已登录"
+	if snap.ManualSync == ldsync.ManualSyncPending {
+		return "Drive 准备同步"
 	}
+	if snap.TotalFiles == 0 && snap.BytesTotal == 0 {
+		return "Drive 检查变更"
+	}
+	pct := int(snap.Fraction() * 100)
+	if snap.ActiveDownloads > 0 && snap.ActiveUploads == 0 {
+		return fmt.Sprintf("Drive 下载中 %d%%", pct)
+	}
+	return fmt.Sprintf("Drive 同步中 %d%%", pct)
 }
 
 // SidebarBottomCaption combines model search status and Google Drive sync status for the bottom-left bar.

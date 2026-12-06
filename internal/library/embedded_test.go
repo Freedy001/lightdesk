@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"lightdesk/internal/library/media"
 )
 
 func TestEmbeddedPreviewBoundsAndCache(t *testing.T) {
@@ -24,12 +26,12 @@ func TestEmbeddedPreviewBoundsAndCache(t *testing.T) {
 	path, _ = filepath.EvalSymlinks(path)
 	st, _ := os.Stat(path)
 	p := Photo{ID: "test-preview", Path: path, Kind: "RAW", Size: st.Size(), Modified: st.ModTime().UnixNano(), PreviewStart: 128, PreviewLength: int64(jpg.Len()), Orientation: 6}
-	got, e := readEmbeddedPreview(p)
+	got, e := media.ReadEmbeddedPreview(p.Path, p.Size, p.PreviewStart, p.PreviewLength)
 	if e != nil || !bytes.Equal(got, jpg.Bytes()) {
 		t.Fatalf("direct read: %v", e)
 	}
 	for _, bad := range []Photo{{Path: path, Size: p.Size, PreviewStart: 128, PreviewLength: 1 << 40}, {Path: path, Size: p.Size, PreviewStart: 1 << 62, PreviewLength: 300}, {Path: path, Size: p.Size, PreviewStart: 1, PreviewLength: 20}} {
-		if _, e = readEmbeddedPreview(bad); e == nil {
+		if _, e = media.ReadEmbeddedPreview(bad.Path, bad.Size, bad.PreviewStart, bad.PreviewLength); e == nil {
 			t.Fatal("accepted invalid embedded JPEG range")
 		}
 	}
@@ -102,7 +104,7 @@ func TestConnectedPreviewPerformance(t *testing.T) {
 		t.Fatal(e)
 	}
 	directStart := time.Now()
-	direct, e := readEmbeddedPreview(samples[0])
+	direct, e := media.ReadEmbeddedPreview(samples[0].Path, samples[0].Size, samples[0].PreviewStart, samples[0].PreviewLength)
 	directElapsed := time.Since(directStart)
 	if e != nil || !bytes.Equal(original, direct) {
 		t.Fatalf("direct preview differs from ExifTool: %v", e)

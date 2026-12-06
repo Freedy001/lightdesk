@@ -6,9 +6,9 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"lightdesk/internal/library"
 	"lightdesk/internal/platform"
 	"lightdesk/internal/search"
-	"lightdesk/internal/library"
 )
 
 // ModelIndexPhase represents the user-visible lifecycle state of vector content indexing.
@@ -265,7 +265,7 @@ func progressFraction(done, total int) float64 {
 
 func (a *Browser) AnyIndexRingActive() bool {
 	return a.ScanActive() || (a.ModelIndexPhase() != ModelIndexNone && a.Search.ModelIndexActive()) ||
-		a.Search.DownloadingAny() || len(a.Search.BackgroundIndexes()) > 0 || a.SyncRingActive()
+		a.Search.DownloadingAny() || len(a.Search.BackgroundIndexes()) > 0 || a.SyncIndicatorVisible()
 }
 
 func (a *Browser) IndexIndicatorVisible() bool {

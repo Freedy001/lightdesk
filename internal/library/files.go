@@ -3,13 +3,13 @@ package library
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"lightdesk/internal/library/export"
 	"lightdesk/internal/platform"
 )
 
@@ -666,23 +666,7 @@ func buildPhoto(root, scope, path, kind string) (Photo, error) {
 }
 
 func uniqueDestPath(dir, name string) (string, error) {
-	candidate := filepath.Join(dir, name)
-	if _, err := os.Lstat(candidate); os.IsNotExist(err) {
-		return candidate, nil
-	} else if err != nil {
-		return "", err
-	}
-	ext := filepath.Ext(name)
-	stem := strings.TrimSuffix(name, ext)
-	for n := 2; n < 10000; n++ {
-		candidate = filepath.Join(dir, fmt.Sprintf("%s %d%s", stem, n, ext))
-		if _, err := os.Lstat(candidate); os.IsNotExist(err) {
-			return candidate, nil
-		} else if err != nil {
-			return "", err
-		}
-	}
-	return "", errors.New("无法生成唯一文件名")
+	return export.UniqueDestPath(dir, name)
 }
 
 func copyIntoFolder(ctx context.Context, srcPath, targetDir, name string, modTime time.Time, buf []byte) (string, error) {

@@ -144,7 +144,7 @@ func TestPhotoSyncBadgeStrictVisibility(t *testing.T) {
 		t.Fatal("synced photo must NOT show a badge on cover")
 	}
 	if _, _, show := b.PhotoSyncBadge(library.Photo{Path: conflictPath}); show {
-		t.Fatal("conflicted photo must NOT show a conflict badge on cover (conflicts only in bottom-left)")
+		t.Fatal("conflicted photo must NOT show a conflict badge on cover")
 	}
 	if label, transferring, show := b.PhotoSyncBadge(library.Photo{Path: unsyncedPath}); !show || transferring || label != "未同步" {
 		t.Fatalf("unexpected unsynced badge: label=%q transferring=%v show=%v", label, transferring, show)
@@ -178,8 +178,16 @@ func TestConflictDialogSeparatedFromSettings(t *testing.T) {
 	}
 }
 
-func TestSyncPopoverShowsTransferSpeedWithoutFilename(t *testing.T) {
+func TestSidebarShowsOnlyManualSyncProgress(t *testing.T) {
 	a := state.New(t.Context(), library.New(t.TempDir()))
+	a.Sync.Config.Account = ldsync.AccountInfo{Email: "studio@example.com", Connected: true}
+	a.Sync.Config.UpsertPair(ldsync.SyncPair{LocalRoot: t.TempDir(), RemoteRootName: "Archive", Enabled: true})
+	a.Sync.Snapshot.Phase = ldsync.PhaseIdle
+	view := ui.NewTester(rootView(a), 1180, 760)
+	if _, ok := view.Find("查看索引详情"); ok {
+		t.Fatal("idle sync should hide the indicator")
+	}
+
 	a.Sync.Snapshot = ldsync.EngineSnapshot{
 		Phase:            ldsync.PhaseSyncing,
 		CurrentDirection: ldsync.DirectionUpload,
@@ -188,10 +196,22 @@ func TestSyncPopoverShowsTransferSpeedWithoutFilename(t *testing.T) {
 		TotalFiles:       1243,
 		SpeedBPS:         12_800_000,
 	}
-	view := ui.NewTester(rootView(a), 1180, 760)
+	view.Frame()
+	if _, ok := view.Find("查看索引详情"); ok {
+		t.Fatal("automatic sync should hide the indicator")
+	}
+
+	a.Sync.Snapshot.ManualSync = ldsync.ManualSyncPending
+	view.Frame()
 	if err := view.Click("查看索引详情"); err != nil {
 		t.Fatal(err)
 	}
+	if !view.HasText("准备同步") || view.HasText("上传中 · 37 / 1243 项 · 12.8 MB/s") {
+		t.Fatalf("pending manual sync should show preparation while background work finishes, texts=%q", view.Texts())
+	}
+
+	a.Sync.Snapshot.ManualSync = ldsync.ManualSyncRunning
+	view.Frame()
 	if _, ok := view.Find("上传中 · 37 / 1243 项 · 12.8 MB/s"); !ok {
 		t.Fatalf("expected transfer progress and speed without the filename, texts=%q", view.Texts())
 	}
@@ -200,9 +220,14 @@ func TestSyncPopoverShowsTransferSpeedWithoutFilename(t *testing.T) {
 	if _, ok := view.Find("上传中 · 37 / 1243 项 · 25.0 KB/s"); !ok {
 		t.Fatalf("expected low transfer speed in KB/s, texts=%q", view.Texts())
 	}
+	a.Sync.Snapshot = ldsync.EngineSnapshot{Phase: ldsync.PhaseIdle, LastSyncAt: time.Now()}
+	view.Frame()
+	if _, ok := view.Find("查看索引详情"); ok || a.Search.IndexPopoverOpen {
+		t.Fatal("finished manual sync should hide the indicator and dismiss the popover")
+	}
 }
 
-func TestSyncRenderedBottomLeftRingConflictModalAndSettingsTab(t *testing.T) {
+func TestSyncConflictModalOpensFromSettings(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	a := state.New(ctx, library.New(t.TempDir()))
@@ -271,31 +296,10 @@ func TestSyncRenderedBottomLeftRingConflictModalAndSettingsTab(t *testing.T) {
 		t.Fatalf("gallery covers must never show 已同步, texts=%q", view.Texts())
 	}
 
-	// 2. Bottom-left ring shows conflict alert in sidebar; clicking it opens popover with 前往处理冲突.
-	ringRect, ok := view.Find("查看索引详情")
-	if !ok || ringRect.W <= 0 || ringRect.X+ringRect.W > state.SidebarWidth+2 {
-		t.Fatalf("expected bottom-left ring inside sidebar, got %+v", ringRect)
-	}
-	if err := view.Click("查看索引详情"); err != nil {
-		t.Fatalf("click bottom-left ring: %v", err)
-	}
-	if !view.HasText("Google Drive 冲突") || !view.HasText("前往处理冲突") {
-		t.Fatalf("popover missing conflict row or action: texts=%q", view.Texts())
+	if _, ok := view.Find("查看索引详情"); ok {
+		t.Fatal("sync conflict should not leave a ring in the sidebar")
 	}
 
-	// 3. Clicking 前往处理冲突 opens the standalone Sync Conflict glass dialog (separate from Settings).
-	if err := view.Click("前往处理冲突"); err != nil {
-		t.Fatalf("click 前往处理冲突: %v", err)
-	}
-	if !a.Sync.ConflictDialogOpen || a.Settings.Open {
-		t.Fatalf("expected ConflictDialogOpen=true and Settings.Open=false, got conflict=%v settings=%v",
-			a.Sync.ConflictDialogOpen, a.Settings.Open)
-	}
-	if !view.HasText("同步冲突") || !view.HasText("保留双方") || !view.HasText("conflict.JPG") {
-		t.Fatalf("sync conflict dialog missing expected content: texts=%q", view.Texts())
-	}
-
-	// 4. Opening fused Settings -> 云盘同步 shows account & multi-pair mappings with NO conflict cards mixed in.
 	a.OpenSyncSettings()
 	view.Frame()
 	if !a.Settings.Open || a.Sync.ConflictDialogOpen {
@@ -308,7 +312,7 @@ func TestSyncRenderedBottomLeftRingConflictModalAndSettingsTab(t *testing.T) {
 		t.Fatalf("settings sync tab must NOT mix in conflict resolution cards")
 	}
 
-	// 5. Hovering the "?" help button next to OAuth credentials shows the setup guide overlay.
+	// Hovering the OAuth help button opens the setup guide.
 	helpRect, ok := view.Find("查看 OAuth 凭据配置说明")
 	if !ok || helpRect.W <= 0 {
 		t.Fatalf("missing OAuth help '?' button in sync settings tab: %+v", helpRect)
@@ -317,5 +321,16 @@ func TestSyncRenderedBottomLeftRingConflictModalAndSettingsTab(t *testing.T) {
 	view.Frame()
 	if !view.HasText("如何获取 Google OAuth 客户端凭据（免费）") || !view.HasText("桌面应用") {
 		t.Fatalf("hovering '?' did not render OAuth setup guide overlay: texts=%q", view.Texts())
+	}
+
+	if err := view.Click("前往处理冲突"); err != nil {
+		t.Fatalf("click 前往处理冲突: %v", err)
+	}
+	if !a.Sync.ConflictDialogOpen || a.Settings.Open {
+		t.Fatalf("expected ConflictDialogOpen=true and Settings.Open=false, got conflict=%v settings=%v",
+			a.Sync.ConflictDialogOpen, a.Settings.Open)
+	}
+	if !view.HasText("同步冲突") || !view.HasText("保留双方") || !view.HasText("conflict.JPG") {
+		t.Fatalf("sync conflict dialog missing expected content: texts=%q", view.Texts())
 	}
 }

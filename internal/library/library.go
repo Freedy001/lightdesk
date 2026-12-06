@@ -13,8 +13,9 @@ import (
 	"sync"
 	"time"
 
+	"lightdesk/internal/library/export"
+	"lightdesk/internal/library/media"
 	"lightdesk/internal/platform"
-	"lightdesk/internal/library/jpegorient"
 )
 
 const VideoKind = "视频"
@@ -41,14 +42,8 @@ type Photo struct {
 
 func (p Photo) IsVideo() bool { return p.Kind == VideoKind }
 
-type Progress struct {
-	Phase       string `json:"phase"`
-	Done        int    `json:"done"`
-	Total       int    `json:"total"`
-	Name        string `json:"name"`
-	BytesDone   int64
-	Transferred int64
-}
+type Progress = export.Progress
+
 type Result struct {
 	Photos                   []Photo  `json:"photos"`
 	Root                     string   `json:"root"`
@@ -56,14 +51,8 @@ type Result struct {
 	Warnings                 []string `json:"warnings"`
 	CacheHits, MetadataReads int
 }
-type CopyResult struct {
-	Copied      int      `json:"copied"`
-	Skipped     int      `json:"skipped"`
-	Bytes       int64    `json:"bytes"`
-	Errors      []string `json:"errors"`
-	Cancelled   bool     `json:"cancelled"`
-	Transferred int64
-}
+
+type CopyResult = export.Result
 type Library struct {
 	scanMu        sync.Mutex
 	mu            sync.RWMutex
@@ -136,8 +125,7 @@ func key(p string, size int64, modified int64) string {
 	return hex.EncodeToString(h[:])
 }
 func inside(root, path string) bool {
-	r, e := filepath.Rel(root, path)
-	return e == nil && r != ".." && !strings.HasPrefix(r, ".."+string(filepath.Separator))
+	return export.PathInside(root, path)
 }
 func source(root string, p Photo) (*os.File, error) {
 	real, e := filepath.EvalSymlinks(p.Path)
@@ -166,16 +154,50 @@ func (l *Library) Copy(ctx context.Context, ids []string, dest string, byDate bo
 	l.mu.RLock()
 	root, photos := l.root, l.photos
 	l.mu.RUnlock()
-	batch := copyBatch{dest: dest, localRoot: root, byDate: byDate, local: true, report: progress}
-	result, _, err := runCopyPipeline(ctx, batch, ids, func(id string) (string, Photo, bool) {
+	batch := export.Batch{Dest: dest, LocalRoot: root, ByDate: byDate, Local: true, Report: progress}
+	result, _, err := export.Run(ctx, batch, ids, func(id string) (string, export.ItemMeta, bool) {
 		l.mu.RLock()
 		photo, ok := photos[id]
 		l.mu.RUnlock()
-		return id, photo, ok
-	}, func(item *copyItem) error {
-		return item.copyLocal(ctx)
+		return id, export.ItemMeta{
+			Name:     photo.Name,
+			Date:     photo.Date,
+			Size:     photo.Size,
+			Modified: photo.Modified,
+		}, ok
+	}, func(item *export.Item) error {
+		id := ids[item.Index()]
+		l.mu.RLock()
+		photo := photos[id]
+		l.mu.RUnlock()
+		return item.CopyLocal(ctx, func() (*os.File, error) {
+			return source(root, photo)
+		})
 	})
 	return result, err
+}
+
+// CopySystemPhotos copies the primary original resource for each Photos asset.
+func CopySystemPhotos(ctx context.Context, photos []Photo, dest string, byDate bool, report func(Progress)) (CopyResult, error) {
+	return export.CopySystemPhotos(ctx, toExportSystemPhotos(photos), dest, byDate, report)
+}
+
+// StageSystemPhotos prepares files for the clipboard in a private temporary directory.
+func StageSystemPhotos(ctx context.Context, photos []Photo, report func(Progress)) (CopyResult, []string, error) {
+	return export.StageSystemPhotos(ctx, toExportSystemPhotos(photos), report)
+}
+
+func toExportSystemPhotos(photos []Photo) []export.SystemPhoto {
+	items := make([]export.SystemPhoto, len(photos))
+	for i, p := range photos {
+		items[i] = export.SystemPhoto{
+			AssetID:  p.AssetID,
+			Name:     p.Name,
+			Date:     p.Date,
+			Modified: p.Modified,
+		}
+	}
+	return items
 }
 
 func (l *Library) previewPhoto(id string) (string, Photo, bool) {
@@ -240,7 +262,7 @@ func (l *Library) openPreview(ctx context.Context, root string, p Photo) (*os.Fi
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	data, _ := readEmbeddedPreview(p)
+	data, _ := media.ReadEmbeddedPreview(p.Path, p.Size, p.PreviewStart, p.PreviewLength)
 	if tool := Exiftool(); len(data) == 0 && tool != "" {
 		tags := []string{"-JpgFromRaw", "-PreviewImage", "-ThumbnailImage"}
 		if strings.EqualFold(filepath.Ext(p.Path), ".arw") {
@@ -265,7 +287,7 @@ func (l *Library) openPreview(ctx context.Context, root string, p Photo) (*os.Fi
 	tmp.Close()
 	defer os.Remove(name)
 	if len(data) > 0 {
-		data, e = jpegorient.OrientJPEG(data, p.Orientation)
+		data, e = media.OrientJPEG(data, p.Orientation)
 		if e == nil {
 			e = os.WriteFile(name, data, 0600)
 		}

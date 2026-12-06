@@ -50,7 +50,8 @@ func syncAccountCard(a *state.Browser, c *ui.Context, st components.SheetStyle) 
 					}
 					ui.Text(c, sub).FontSize(11.5).TextColor(st.TextMuted).SingleLine().TruncateMiddle()
 				})
-				components.SubtleButton(c, st, "立即同步", sy.Snapshot.Phase == ldsync.PhaseSyncing || a.SyncEnabledPairCount() == 0, a.TriggerSyncNow)
+				syncBusy := a.SyncIndicatorVisible() || sy.Snapshot.Phase == ldsync.PhaseSyncing
+				components.SubtleButton(c, st, "立即同步", syncBusy || a.SyncEnabledPairCount() == 0, a.TriggerSyncNow)
 				components.SubtleButton(c, st, "退出登录", sy.AuthBusy, a.SignOutGoogleDrive)
 			})
 

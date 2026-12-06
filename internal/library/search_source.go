@@ -12,6 +12,7 @@ import (
 	"os"
 	"slices"
 
+	"lightdesk/internal/library/media"
 	"lightdesk/internal/platform"
 )
 
@@ -231,5 +232,5 @@ func decodeSearchFallback(file *os.File, side int) *image.RGBA {
 	if err != nil || len(data) > maxEncoded {
 		return nil
 	}
-	return decodeAnyRGBA(data, side)
+	return media.DecodeAnyRGBA(data, side)
 }

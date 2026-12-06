@@ -14,13 +14,22 @@ go tool mygo dev
 go tool mygo build -skip-dmg
 ```
 
+若启用内置 Google Drive OAuth 凭证，可将从 Google Cloud 导出的桌面端客户端 JSON 放到 `secrets/gdrive-client-secret.json`（已被 `.gitignore` 排除），使用脚本自动注入凭证：
+
+```sh
+./scripts/lightdesk.sh dev          # 热重载开发
+./scripts/lightdesk.sh run          # 直接运行
+./scripts/lightdesk.sh test         # 运行测试（默认 -race ./...）
+./scripts/lightdesk.sh build        # 打包 macOS 应用（默认 -skip-dmg，传 --dmg 生成镜像）
+```
+
 在 Apple Silicon 上，应用输出到 `build/bin/darwin-arm64/Lightdesk.app`。ExifTool 用于读取拍摄日期和提取 RAW 内嵌 JPEG。可用 `brew install exiftool` 安装，图形应用也会搜索 `/opt/homebrew/bin/exiftool` 和 `/usr/local/bin/exiftool`。缺失时日期使用文件修改时间，RAW/HEIC 预览在 macOS 上尝试用系统解码。
 
 ## 代码结构
 
 - `main.go` 初始化照片库并启动桌面应用。
 - `internal/ui` 管理原生窗口、照片网格、选择、预览和复制队列交互。
-- `internal/server` 提供照片扫描、元数据索引、预览提取和文件复制。
+- `internal/library` 提供照片扫描、元数据索引、预览提取和文件复制。
 
 ## 使用
 
@@ -57,7 +66,7 @@ Lightdesk 使用 macOS 当前指定的系统照片图库。若要浏览外接盘
 - 复制分块执行。失败或取消时清理当前未完成文件，已完成的文件保留。优先通过硬链接原子发布。FAT/exFAT 使用独占创建，强制结束进程可能留下未完成文件。
 - macOS 的应用数据目录为 `~/Library/Application Support/lightdesk/`。外观、最近来源、窗口状态和模型包位置保存在这里。扫描索引 `index.sqlite3` 和向量库 `vectors.sqlite3` 保存在 `cache/`，JPG 网格缩略图及 RAW、HEIC 预览保存在 `cache/images/`。
 - 扫描索引按文件大小与修改时间复用拍摄元数据。macOS 使用 Image I/O 生成 JPG 缩略图，ARW 优先直接读取已索引的内嵌 JPEG。
-- 扫描元数据和图片缓存保留 30 天，期限由 `internal/server/cache.go` 中的 `CacheRetentionDays` 定义。每次启动自动清理过期项。扫描元数据按最近一次成功纳入扫描的时间计，图片按生成时间计。
+- 扫描元数据和图片缓存保留 30 天，期限由 `internal/library/cache.go` 中的 `CacheRetentionDays` 定义。每次启动自动清理过期项。扫描元数据按最近一次成功纳入扫描的时间计，图片按生成时间计。
 - 更换设备或添加照片后可手动重新扫描。
 
 ## 验证
@@ -65,11 +74,11 @@ Lightdesk 使用 macOS 当前指定的系统照片图库。若要浏览外接盘
 ```sh
 go test -race ./...
 # 在 macOS 桌面环境中用 FFmpeg 生成视频样本并验证系统解码
-LIGHTDESK_TEST_NATIVE_VIDEO=1 go test ./internal/server -run TestLocalVideoScanCoverAndCopy
+LIGHTDESK_TEST_NATIVE_VIDEO=1 go test ./internal/library -run TestLocalVideoScanCoverAndCopy
 go vet ./...
 
 # 可选真实相机只读测试
-A7C_TEST_SOURCE=/Volumes/Untitled/DCIM go test -v ./internal/server -run 'TestConnected'
+A7C_TEST_SOURCE=/Volumes/Untitled/DCIM go test -v ./internal/library -run 'TestConnected'
 ```
 
 界面集成测试使用 MyGo 的无窗口测试器和临时照片样本，覆盖原生网格、选择、预览、复制和筛选。真实相机测试只读取来源文件，缓存保存在临时目录。

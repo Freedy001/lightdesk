@@ -13,7 +13,6 @@ import (
 )
 
 type pairSyncResult struct {
-	activity  bool
 	changed   bool
 	conflict  bool
 	completed bool
@@ -390,7 +389,6 @@ func (e *Engine) syncSinglePair(ctx context.Context, provider RemoteProvider, cf
 	if localChanged && e.onLocalChanged != nil {
 		e.onLocalChanged(pair.LocalRoot)
 	}
-	result.activity = transferCount > 0 || localChanged
 	result.completed = result.completed && pairErr == nil && ctx.Err() == nil && !e.isPaused()
 	return result, pairErr
 }
